@@ -8,6 +8,7 @@ import {
   exportWorkflowToPlaywright,
   extractWorkflowParamNames,
   formatFullSnapshot,
+  formatPickedElementPrompt,
   frameUntrustedPageContent,
   I18N_CATALOG,
   interpolateWorkflowSteps,
@@ -461,5 +462,29 @@ describe('v2.0 Protocol Enhancements (Read-Only, Body Redaction, Workflows, i18n
 
     const noneMode = exportWorkflowToPlaywright(wf, { visualDiffMode: 'none' });
     expect(noneMode).not.toContain('toHaveScreenshot');
+  });
+
+  it('formats a picked page element into a compact, sanitized agent prompt block', () => {
+    const prompt = formatPickedElementPrompt({
+      tabId: 42,
+      url: 'https://shop.example.com/cart',
+      tag: 'BUTTON',
+      role: 'button',
+      name: 'Checkout\nNow',
+      selector: 'button[data-testid="checkout"]',
+      playwrightLocator: "page.getByTestId('checkout')",
+      xpath: '//button[@data-testid="checkout"]',
+      domPath: 'main > section.cart > button',
+      ref: 'e7',
+      inShadowDom: true,
+      bbox: { x: 840.2, y: 612.8, width: 120.4, height: 36.1 },
+    });
+    expect(prompt).toContain('[Picked Element] <button> "Checkout Now" [ref=e7] (shadow-dom)');
+    expect(prompt).toContain('URL: https://shop.example.com/cart (tabId: 42)');
+    expect(prompt).toContain('Selector: button[data-testid="checkout"]');
+    expect(prompt).toContain("Playwright: page.getByTestId('checkout')");
+    expect(prompt).toContain('XPath: //button[@data-testid="checkout"]');
+    expect(prompt).toContain('DOM Path: main > section.cart > button');
+    expect(prompt).toContain('Bounds: 120×36 at (840, 613)');
   });
 });

@@ -6,6 +6,7 @@ import {
   ExtensionActionStepSchema,
   NetworkEntrySchema,
   PendingDialogSchema,
+  PickedElementSchema,
   RecordedWorkflowSchema,
   SecurityPolicySchema,
   TabInfoSchema,
@@ -33,6 +34,8 @@ export const ExtensionRpcMethodSchema = z.enum([
   'page.recordStart',
   'page.recordStop',
   'page.recordStatus',
+  'page.pickerStart',
+  'page.pickerStop',
   'devtools.console',
   'devtools.network',
   'devtools.networkBody',
@@ -118,6 +121,15 @@ export const ExtensionToBrokerMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('event.policy'),
     policy: SecurityPolicySchema,
+  }),
+  z.object({
+    type: z.literal('event.elementPicked'),
+    element: PickedElementSchema,
+  }),
+  z.object({
+    type: z.literal('event.pickerState'),
+    active: z.boolean(),
+    tabId: z.number().int().nullable(),
   }),
   z.object({
     type: z.literal('event.workflowSaved'),

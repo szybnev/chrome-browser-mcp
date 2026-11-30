@@ -21,6 +21,7 @@ export const DECK_TOOL_NAMES = [
   'deck_handle_dialog',
   'deck_check_updates',
   'deck_stop_recording',
+  'deck_pick_element',
 ] as const;
 
 export type DeckToolName = (typeof DECK_TOOL_NAMES)[number];
@@ -100,7 +101,7 @@ const DeckResolveApprovalInput = z.object({
 const DeckUpdatePolicyInput = SecurityPolicySchema.partial();
 const DeckDeleteWorkflowInput = z.object({ workflowId: z.string() });
 const DeckClearDiagnosticsInput = z.object({
-  target: z.enum(['console', 'network', 'screenshot', 'all']).default('all'),
+  target: z.enum(['console', 'network', 'screenshot', 'picked', 'all']).default('all'),
 });
 const DeckCreatePinInput = z.object({ copyActive: z.boolean().optional() });
 const DeckHandleDialogInput = z.object({
@@ -108,6 +109,11 @@ const DeckHandleDialogInput = z.object({
   tabId: z.number().int(),
   accept: z.boolean(),
   promptText: z.string().optional(),
+});
+const DeckPickElementInput = z.object({
+  action: z.enum(['start', 'stop', 'clear']).default('start'),
+  profileId: z.string().optional(),
+  tabId: z.number().int().optional(),
 });
 
 export function isDeckToolName(name: string): name is DeckToolName {
@@ -242,6 +248,30 @@ export async function executeDeckTool(
       return {
         text: `Recording saved to ${recording.outputPath}`,
         structuredContent: { state, recording },
+      };
+    }
+
+    case 'deck_pick_element': {
+      const { action, profileId, tabId } = DeckPickElementInput.parse(rawArgs);
+      if (action === 'clear') {
+        await hub.clearDiagnostics('picked');
+      } else if (action === 'stop') {
+        await hub.callExtension('page.pickerStop', {}, { profileId, skipPauseCheck: true });
+      } else {
+        await hub.callExtension('page.pickerStart', tabId !== undefined ? { tabId } : {}, {
+          profileId,
+          skipPauseCheck: true,
+        });
+      }
+      const state = await hub.getDeckState();
+      return {
+        text:
+          action === 'clear'
+            ? 'Cleared picked element'
+            : action === 'stop'
+              ? 'Element Picker stopped'
+              : 'Element Picker active — click any element in your browser',
+        structuredContent: { state },
       };
     }
   }

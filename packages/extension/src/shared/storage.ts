@@ -5,6 +5,7 @@ import {
   DEFAULT_BROKER_PORT,
   type LocalePreference,
   type PendingDialog,
+  type PickedElement,
   type RecordedWorkflow,
   resolveLocale,
   type SecurityPolicy,
@@ -39,6 +40,8 @@ export interface ExtensionRuntimeState {
   recordingTabId: number | null;
   screenRecordingTabId: number | null;
   screenRecordingId: string | null;
+  pickerTabId: number | null;
+  lastPickedElement: PickedElement | null;
 }
 
 // In-memory write-through caches invalidated on chrome.storage.onChanged
@@ -144,6 +147,8 @@ export async function loadRuntimeState(): Promise<ExtensionRuntimeState> {
     recordingTabId: existing?.recordingTabId ?? null,
     screenRecordingTabId: existing?.screenRecordingTabId ?? null,
     screenRecordingId: existing?.screenRecordingId ?? null,
+    pickerTabId: existing?.pickerTabId ?? null,
+    lastPickedElement: existing?.lastPickedElement ?? null,
   };
   return cachedRuntime;
 }

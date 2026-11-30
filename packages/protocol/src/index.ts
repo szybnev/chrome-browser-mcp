@@ -1,4 +1,5 @@
 export * from './diff.js';
+export * from './element-picker.js';
 export * from './i18n.js';
 export * from './rpc.js';
 export * from './schemas.js';

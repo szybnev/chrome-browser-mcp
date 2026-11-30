@@ -1,9 +1,11 @@
-import type {
-  AuditResult,
-  ExtensionActionStep,
-  PageSnapshot,
-  RecordedStep,
-  SnapshotNode,
+import {
+  type AuditResult,
+  type ExtensionActionStep,
+  formatPickedElementPrompt,
+  type PageSnapshot,
+  type PickedElement,
+  type RecordedStep,
+  type SnapshotNode,
 } from '@chrome-browser-mcp/protocol';
 import { safeFocus } from './safe-focus.js';
 
@@ -1652,6 +1654,352 @@ if (!window.__CHROME_BROWSER_MCP_LOADED__) {
   // Message Listener from Service Worker
   // -------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------
+  // Visual Element Picker (DevTools Ctrl+Shift+C-like locator copier for AI)
+  // -------------------------------------------------------------------------
+
+  let pickerActive = false;
+  let pickerTabId = 0;
+  let pickerBox: HTMLDivElement | null = null;
+  let pickerBadge: HTMLDivElement | null = null;
+  let pickerBanner: HTMLDivElement | null = null;
+  let pickerHoverEl: Element | null = null;
+
+  function deepElementFromPoint(x: number, y: number): { el: Element | null; inShadowDom: boolean } {
+    let el = document.elementFromPoint(x, y);
+    let inShadowDom = false;
+    let depth = 0;
+    while (el?.shadowRoot && depth < 10) {
+      if (el === hudHost) return { el: null, inShadowDom };
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+      inShadowDom = true;
+      depth++;
+    }
+    if (!el || el === hudHost) return { el: null, inShadowDom };
+    return { el, inShadowDom };
+  }
+
+  function buildXPath(el: Element): string {
+    if (el.id && !/^_?r[0-9a-z_-]+$/i.test(el.id)) {
+      const escaped = el.id.replace(/"/g, '\\"');
+      return `//*[@id="${escaped}"]`;
+    }
+    const parts: string[] = [];
+    let current: Element | null = el;
+    let guard = 0;
+    while (current && current.nodeType === Node.ELEMENT_NODE && guard < 12) {
+      const tag = current.tagName.toLowerCase();
+      let idx = 1;
+      let sib = current.previousElementSibling;
+      while (sib) {
+        if (sib.tagName === current.tagName) idx++;
+        sib = sib.previousElementSibling;
+      }
+      parts.unshift(`${tag}[${idx}]`);
+      if (tag === 'body' || tag === 'html') break;
+      current = current.parentElement;
+      guard++;
+    }
+    return `/${parts.join('/')}`;
+  }
+
+  function buildDomPath(el: Element): string {
+    const segs: string[] = [];
+    let current: Element | null = el;
+    let guard = 0;
+    while (current && guard < 6) {
+      const tag = current.tagName.toLowerCase();
+      if (tag === 'html') break;
+      let seg = tag;
+      if (current.id && !/^_?r[0-9a-z_-]+$/i.test(current.id)) {
+        seg += `#${current.id}`;
+      } else if (typeof current.className === 'string' && current.className.trim()) {
+        const cls = current.className
+          .trim()
+          .split(/\s+/)
+          .filter((c) => c.length > 0 && c.length < 32 && !/^(hover:|focus:|sm:|md:|lg:)/.test(c))
+          .slice(0, 2);
+        if (cls.length > 0) seg += `.${cls.join('.')}`;
+      }
+      segs.unshift(seg);
+      if (tag === 'body') break;
+      current = current.parentElement;
+      guard++;
+    }
+    return segs.join(' > ');
+  }
+
+  function buildPlaywrightLocator(
+    el: Element,
+    selector: string,
+    role: string | undefined,
+    name: string | undefined,
+  ): string {
+    const testId = el.getAttribute('data-testid') || el.getAttribute('data-test-id');
+    if (testId) {
+      return `page.getByTestId('${testId.replace(/'/g, "\\'")}')`;
+    }
+    const cleanRole =
+      role &&
+      ['button', 'link', 'textbox', 'checkbox', 'radio', 'combobox', 'tab', 'menuitem', 'heading'].includes(
+        role,
+      )
+        ? role
+        : undefined;
+    if (cleanRole && name && name.length > 0 && name.length <= 60) {
+      return `page.getByRole('${cleanRole}', { name: '${name.replace(/'/g, "\\'")}' })`;
+    }
+    return `page.locator('${selector.replace(/'/g, "\\'")}')`;
+  }
+
+  function findSnapshotRef(el: Element): string | undefined {
+    for (const [ref, node] of refMap.entries()) {
+      if (node === el) return ref;
+    }
+    return undefined;
+  }
+
+  async function copyTextToClipboard(text: string): Promise<boolean> {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function ensurePickerOverlay(): void {
+    const shadow = ensureHud();
+    if (!pickerBox) {
+      pickerBox = document.createElement('div');
+      pickerBox.style.cssText = [
+        'position:fixed',
+        'pointer-events:none',
+        'z-index:2147483646',
+        'border:2px solid #0ea5e9',
+        'background:rgba(14,165,233,0.14)',
+        'border-radius:4px',
+        'box-shadow:0 0 0 1px rgba(2,132,199,0.45)',
+        'transition:all 40ms linear',
+        'display:none',
+      ].join(';');
+      shadow.appendChild(pickerBox);
+    }
+    if (!pickerBadge) {
+      pickerBadge = document.createElement('div');
+      pickerBadge.style.cssText = [
+        'position:fixed',
+        'pointer-events:none',
+        'z-index:2147483647',
+        'background:#0f172a',
+        'color:#f8fafc',
+        'border:1px solid #38bdf8',
+        'border-radius:6px',
+        'padding:4px 8px',
+        'font:600 11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace',
+        'box-shadow:0 6px 18px rgba(0,0,0,0.35)',
+        'max-width:420px',
+        'white-space:nowrap',
+        'overflow:hidden',
+        'text-overflow:ellipsis',
+        'display:none',
+      ].join(';');
+      shadow.appendChild(pickerBadge);
+    }
+    if (!pickerBanner) {
+      pickerBanner = document.createElement('div');
+      pickerBanner.style.cssText = [
+        'position:fixed',
+        'top:12px',
+        'left:50%',
+        'transform:translateX(-50%)',
+        'pointer-events:none',
+        'z-index:2147483647',
+        'background:#0f172a',
+        'color:#e0f2fe',
+        'border:1px solid #0ea5e9',
+        'border-radius:999px',
+        'padding:6px 14px',
+        'font:600 12px/1.3 system-ui,-apple-system,sans-serif',
+        'box-shadow:0 8px 24px rgba(0,0,0,0.35)',
+        'display:none',
+      ].join(';');
+      pickerBanner.textContent = 'Element Picker — Click any element to copy for AI agent · Esc to cancel';
+      shadow.appendChild(pickerBanner);
+    }
+  }
+
+  function clearPickerOverlay(): void {
+    if (pickerBox) pickerBox.style.display = 'none';
+    if (pickerBadge) pickerBadge.style.display = 'none';
+    if (pickerBanner) pickerBanner.style.display = 'none';
+    pickerHoverEl = null;
+  }
+
+  function updatePickerHighlight(el: Element): void {
+    ensurePickerOverlay();
+    const rect = el.getBoundingClientRect();
+    if (pickerBox) {
+      pickerBox.style.display = 'block';
+      pickerBox.style.left = `${Math.max(0, rect.left)}px`;
+      pickerBox.style.top = `${Math.max(0, rect.top)}px`;
+      pickerBox.style.width = `${Math.max(2, rect.width)}px`;
+      pickerBox.style.height = `${Math.max(2, rect.height)}px`;
+    }
+    if (pickerBadge) {
+      const selector = buildSelectorHint(el);
+      const tag = el.tagName.toLowerCase();
+      pickerBadge.textContent = `<${tag}> ${selector} · ${Math.round(rect.width)}×${Math.round(rect.height)}`;
+      pickerBadge.style.display = 'block';
+      const badgeTop = rect.top > 36 ? rect.top - 30 : Math.min(window.innerHeight - 32, rect.bottom + 8);
+      const badgeLeft = Math.max(8, Math.min(window.innerWidth - 430, rect.left));
+      pickerBadge.style.top = `${badgeTop}px`;
+      pickerBadge.style.left = `${badgeLeft}px`;
+    }
+  }
+
+  function onPickerMouseMove(ev: MouseEvent): void {
+    if (!pickerActive) return;
+    const { el } = deepElementFromPoint(ev.clientX, ev.clientY);
+    if (!el || el === pickerHoverEl) return;
+    pickerHoverEl = el;
+    updatePickerHighlight(el);
+  }
+
+  function onPickerKeyDown(ev: KeyboardEvent): void {
+    if (!pickerActive) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      setElementPicker(false);
+      chrome.runtime.sendMessage({ type: 'picker.cancelled' }, () => {
+        void chrome.runtime.lastError;
+      });
+      showToast('Element Picker cancelled');
+    }
+  }
+
+  function onPickerClick(ev: MouseEvent): void {
+    if (!pickerActive) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    ev.stopImmediatePropagation();
+
+    const { el, inShadowDom } = deepElementFromPoint(ev.clientX, ev.clientY);
+    const target = el ?? pickerHoverEl;
+    setElementPicker(false);
+    if (!target) {
+      chrome.runtime.sendMessage({ type: 'picker.cancelled' }, () => {
+        void chrome.runtime.lastError;
+      });
+      return;
+    }
+
+    const isPassword = target instanceof HTMLInputElement && target.type.toLowerCase() === 'password';
+    const tag = target.tagName.toLowerCase();
+    const role = target.getAttribute('role') || undefined;
+    const ariaLabel = target.getAttribute('aria-label')?.trim() || undefined;
+    const rawText = isPassword
+      ? undefined
+      : (target.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 120) || undefined;
+    const name = ariaLabel || rawText;
+    const selector = buildSelectorHint(target);
+    const xpath = buildXPath(target);
+    const domPath = buildDomPath(target);
+    const playwrightLocator = buildPlaywrightLocator(target, selector, role, name);
+    const ref = findSnapshotRef(target);
+    const rect = target.getBoundingClientRect();
+    const bbox = {
+      x: Math.round(rect.left),
+      y: Math.round(rect.top),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    };
+
+    const promptSnippet = formatPickedElementPrompt({
+      tabId: pickerTabId,
+      url: location.href,
+      tag,
+      role,
+      name,
+      textPreview: rawText,
+      selector,
+      xpath,
+      domPath,
+      playwrightLocator,
+      ref,
+      inShadowDom,
+      bbox,
+    });
+
+    const element: PickedElement = {
+      id: `pick-${Date.now().toString(36)}`,
+      tabId: pickerTabId,
+      url: location.href,
+      title: document.title || '',
+      tag,
+      role,
+      name,
+      textPreview: rawText,
+      selector,
+      xpath,
+      domPath,
+      playwrightLocator,
+      ref,
+      inShadowDom,
+      bbox,
+      promptSnippet,
+      pickedAt: Date.now(),
+    };
+
+    void copyTextToClipboard(promptSnippet).then((copied) => {
+      showToast(copied ? 'Copied element locator for AI agent' : 'Element picked for AI agent');
+    });
+
+    chrome.runtime.sendMessage({ type: 'picker.selected', element }, () => {
+      void chrome.runtime.lastError;
+    });
+  }
+
+  function setElementPicker(enabled: boolean, tabId?: number): void {
+    if (typeof tabId === 'number') pickerTabId = tabId;
+    if (enabled === pickerActive) return;
+    pickerActive = enabled;
+    if (enabled) {
+      ensurePickerOverlay();
+      if (pickerBanner) pickerBanner.style.display = 'block';
+      document.documentElement.style.cursor = 'crosshair';
+      window.addEventListener('mousemove', onPickerMouseMove, true);
+      window.addEventListener('click', onPickerClick, true);
+      window.addEventListener('keydown', onPickerKeyDown, true);
+    } else {
+      document.documentElement.style.cursor = '';
+      window.removeEventListener('mousemove', onPickerMouseMove, true);
+      window.removeEventListener('click', onPickerClick, true);
+      window.removeEventListener('keydown', onPickerKeyDown, true);
+      clearPickerOverlay();
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     (async () => {
       try {
@@ -1832,6 +2180,13 @@ if (!window.__CHROME_BROWSER_MCP_LOADED__) {
             return;
           case 'cs.setRecording':
             setRecording(Boolean(msg.params?.enabled));
+            sendResponse({ ok: true });
+            return;
+          case 'cs.setElementPicker':
+            setElementPicker(
+              Boolean(msg.params?.enabled),
+              typeof msg.params?.tabId === 'number' ? msg.params.tabId : undefined,
+            );
             sendResponse({ ok: true });
             return;
           default:

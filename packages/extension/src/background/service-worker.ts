@@ -14,6 +14,8 @@ import {
   isUrlReadOnly,
   type PageSnapshot,
   type PendingDialog,
+  type PickedElement,
+  PickedElementSchema,
   type RecordedStep,
   type RecordedWorkflow,
   type ScreenRecordingEngine,
@@ -258,7 +260,70 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   await notifySidePanel();
 });
 
+async function startElementPicker(explicitTabId?: number): Promise<{ tabId: number }> {
+  const runtime = await loadRuntimeState();
+  if (runtime.pickerTabId !== null && runtime.pickerTabId !== explicitTabId) {
+    await callContentScript(runtime.pickerTabId, 'cs.setElementPicker', { enabled: false }).catch(() => {});
+  }
+
+  let targetTab: chrome.tabs.Tab | undefined;
+  if (typeof explicitTabId === 'number') {
+    targetTab = await chrome.tabs.get(explicitTabId);
+  } else {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    targetTab = active;
+  }
+
+  if (!targetTab?.id) {
+    throw new Error('No active browser tab found for Element Picker.');
+  }
+  const url = targetTab.url ?? '';
+  if (
+    !url ||
+    url.startsWith('chrome://') ||
+    url.startsWith('chrome-extension://') ||
+    url.startsWith('about:') ||
+    url.startsWith('edge://') ||
+    url.startsWith('https://chromewebstore.google.com')
+  ) {
+    throw new Error('Element Picker cannot run on internal browser or store pages.');
+  }
+
+  await ensureContentScript(targetTab.id);
+  await callContentScript(targetTab.id, 'cs.setElementPicker', {
+    enabled: true,
+    tabId: targetTab.id,
+  });
+  await saveRuntimeState({ pickerTabId: targetTab.id });
+  sendToBroker({ type: 'event.pickerState', active: true, tabId: targetTab.id });
+  await notifySidePanel();
+  return { tabId: targetTab.id };
+}
+
+async function stopElementPicker(): Promise<void> {
+  const runtime = await loadRuntimeState();
+  if (runtime.pickerTabId !== null) {
+    await callContentScript(runtime.pickerTabId, 'cs.setElementPicker', { enabled: false }).catch(() => {});
+  }
+  await saveRuntimeState({ pickerTabId: null });
+  sendToBroker({ type: 'event.pickerState', active: false, tabId: null });
+  await notifySidePanel();
+}
+
 chrome.commands.onCommand.addListener(async (command) => {
+  if (command === 'toggle-element-picker') {
+    const runtime = await loadRuntimeState();
+    try {
+      if (runtime.pickerTabId !== null) {
+        await stopElementPicker();
+      } else {
+        await startElementPicker();
+      }
+    } catch {
+      // Ignore on restricted browser pages
+    }
+    return;
+  }
   if (command !== 'toggle-pause') return;
   const runtime = await loadRuntimeState();
   const nextPaused = !runtime.paused;
@@ -1978,6 +2043,16 @@ async function dispatchRpc(method: ExtensionRpcMethod, params: Record<string, un
       return stopped ?? { stopped: false };
     }
 
+    case 'page.pickerStart': {
+      const tabId = typeof params.tabId === 'number' ? params.tabId : undefined;
+      return await startElementPicker(tabId);
+    }
+
+    case 'page.pickerStop': {
+      await stopElementPicker();
+      return { active: false };
+    }
+
     case 'page.recordStatus': {
       if (!activeScreenRecording) return null;
       return {
@@ -2289,6 +2364,62 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const list = (await loadWorkflows()).filter((w) => w.id !== id);
           await saveWorkflows(list);
           sendToBroker({ type: 'event.workflowDeleted', workflowId: id });
+          sendResponse({ ok: true });
+          return;
+        }
+
+        case 'sp.startElementPicker': {
+          const tabId = typeof msg.tabId === 'number' ? msg.tabId : undefined;
+          const res = await startElementPicker(tabId);
+          sendResponse({ ok: true, tabId: res.tabId });
+          return;
+        }
+
+        case 'sp.stopElementPicker': {
+          await stopElementPicker();
+          sendResponse({ ok: true });
+          return;
+        }
+
+        case 'sp.clearPickedElement': {
+          await saveRuntimeState({ lastPickedElement: null });
+          await notifySidePanel();
+          sendResponse({ ok: true });
+          return;
+        }
+
+        case 'picker.selected': {
+          const runtime = await loadRuntimeState();
+          if (runtime.pickerTabId === null || sender.tab?.id !== runtime.pickerTabId) {
+            sendResponse({ ok: false, error: 'Forbidden: Element Picker is not active on this tab' });
+            return;
+          }
+          const settings = await loadSettings();
+          const parsed = PickedElementSchema.safeParse({
+            ...(msg.element as Record<string, unknown>),
+            tabId: sender.tab.id,
+            profileId: settings.profileId,
+          });
+          await saveRuntimeState({
+            pickerTabId: null,
+            lastPickedElement: parsed.success ? (parsed.data as PickedElement) : null,
+          });
+          sendToBroker({ type: 'event.pickerState', active: false, tabId: null });
+          if (parsed.success) {
+            sendToBroker({ type: 'event.elementPicked', element: parsed.data });
+          }
+          await notifySidePanel();
+          sendResponse({ ok: true });
+          return;
+        }
+
+        case 'picker.cancelled': {
+          const runtime = await loadRuntimeState();
+          if (runtime.pickerTabId !== null && sender.tab?.id === runtime.pickerTabId) {
+            await saveRuntimeState({ pickerTabId: null });
+            sendToBroker({ type: 'event.pickerState', active: false, tabId: null });
+            await notifySidePanel();
+          }
           sendResponse({ ok: true });
           return;
         }

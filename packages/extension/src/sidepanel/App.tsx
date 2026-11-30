@@ -82,6 +82,7 @@ export function App() {
   const [pinError, setPinError] = useState<string | null>(null);
   const [connError, setConnError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [pickerCopiedKind, setPickerCopiedKind] = useState<'prompt' | 'selector' | null>(null);
   const [timelineExported, setTimelineExported] = useState(false);
   const [tourStep, setTourStep] = useState<number | null>(null);
   const [hasDownloadsPerm, setHasDownloadsPerm] = useState(false);
@@ -721,6 +722,81 @@ export function App() {
                 </button>
               </div>
             )}
+
+            <div className="card">
+              <div className="card-header">
+                <span className="card-title">Element Picker</span>
+                <div className="row">
+                  <kbd className="kbd-chip">Alt+Shift+E</kbd>
+                  <button
+                    type="button"
+                    className={`btn small ${runtime.pickerTabId !== null ? 'danger' : 'primary'}`}
+                    onClick={() =>
+                      void sendSw({
+                        type: runtime.pickerTabId !== null ? 'sp.stopElementPicker' : 'sp.startElementPicker',
+                      })
+                        .then(() => refresh())
+                        .catch((err) => setStatusMsg(err instanceof Error ? err.message : String(err)))
+                    }
+                  >
+                    {runtime.pickerTabId !== null ? 'Cancel Pick' : 'Pick Element'}
+                  </button>
+                </div>
+              </div>
+              {runtime.lastPickedElement ? (
+                <>
+                  <div className="code-preview" style={{ maxHeight: 110, overflow: 'auto' }}>
+                    {runtime.lastPickedElement.promptSnippet}
+                  </div>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn small primary"
+                      onClick={() => {
+                        void navigator.clipboard
+                          ?.writeText(runtime.lastPickedElement?.promptSnippet ?? '')
+                          .then(() => {
+                            setPickerCopiedKind('prompt');
+                            setTimeout(() => setPickerCopiedKind(null), 1500);
+                          });
+                      }}
+                    >
+                      {pickerCopiedKind === 'prompt' ? 'Copied!' : 'Copy Prompt'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() => {
+                        void navigator.clipboard
+                          ?.writeText(runtime.lastPickedElement?.selector ?? '')
+                          .then(() => {
+                            setPickerCopiedKind('selector');
+                            setTimeout(() => setPickerCopiedKind(null), 1500);
+                          });
+                      }}
+                    >
+                      {pickerCopiedKind === 'selector' ? 'Copied!' : 'Copy Selector'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() =>
+                        void sendSw({ type: 'sp.clearPickedElement' })
+                          .then(() => refresh())
+                          .catch(() => {})
+                      }
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="muted">
+                  Click Pick Element (or press Alt+Shift+E), hover any element on the page, and click to copy
+                  a compact locator prompt for your AI agent.
+                </div>
+              )}
+            </div>
 
             {pendingDialogs.map((dlg) => (
               <div key={`dlg-${dlg.tabId}`} className="card approval">

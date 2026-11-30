@@ -4,6 +4,15 @@ All notable changes to **Chrome Browser MCP** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.1.0] - 2026-11-30
+
+### Added
+
+- **Visual Element Picker (`Alt+Shift+E` / `Pick Element` / `browser_picked_element`)**:
+  - DevTools-style hover highlight overlay and floating selector/bounds badge rendered inside the isolated closed Shadow DOM HUD (`content-script.ts`).
+  - Clicking any page element intercepts the click cleanly (preventing accidental page navigation/submits), extracts unique CSS selector, Playwright locator (`getByTestId` / `getByRole` / `locator`), XPath, DOM path, snapshot `ref`, open Shadow DOM status, and bounds (never reading `input[type="password"]` values), and **auto-copies a compact agent-ready prompt block** to the clipboard.
+  - Triggerable via `Alt+Shift+E`, Chrome Side Panel (**Pick Element** card with Copy Prompt / Copy Selector / Clear), Browser Control Deck (`deck_pick_element`), and Claude Code Mod; agents can also read the latest picked element directly via the new `browser_picked_element` MCP tool.
+
 ## [3.0.0] - 2026-11-30
 
 ### Added

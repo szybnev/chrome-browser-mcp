@@ -2099,6 +2099,34 @@ export function createBrowserMcpServer(
   );
 
   server.registerTool(
+    'browser_picked_element',
+    {
+      title: 'Read Last User-Picked Element',
+      description:
+        'Return the last element visually picked by the user via Element Picker (Alt+Shift+E or Pick Element button), including its unique CSS selector, Playwright locator, XPath, DOM path, bounds, and tabId.',
+      inputSchema: z.object({}),
+    },
+    async () => {
+      const state = await hub.getDeckState();
+      const picked = state.pickedElement;
+      if (!picked) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: 'No element has been picked yet. Ask the user to press Alt+Shift+E (or click "Pick Element" in Side Panel / Browser Control Deck) and click an element on the page.',
+            },
+          ],
+        };
+      }
+      return {
+        content: [{ type: 'text', text: picked.promptSnippet }],
+        structuredContent: { pickedElement: picked },
+      };
+    },
+  );
+
+  server.registerTool(
     'deck_stop_recording',
     {
       title: 'Deck: Stop Active Screen Recording',
@@ -2111,6 +2139,34 @@ export function createBrowserMcpServer(
       assertDeckSecret(supplied);
       return toDeckToolResponse(
         (await executeDeckTool(hub, 'deck_stop_recording', {}, pinCache)) as unknown as {
+          text: string;
+          structuredContent: Record<string, unknown>;
+        },
+      );
+    },
+  );
+
+  server.registerTool(
+    'deck_pick_element',
+    {
+      title: 'Deck: Toggle Visual Element Picker',
+      inputSchema: z.object({
+        action: z.enum(['start', 'stop', 'clear']).default('start'),
+        profileId: z.string().optional(),
+        tabId: z.number().int().optional(),
+        deckSecret: z.string().optional(),
+      }),
+      _meta: APP_ONLY_META,
+    },
+    async ({ action, profileId, tabId, deckSecret: supplied }) => {
+      assertDeckSecret(supplied);
+      return toDeckToolResponse(
+        (await executeDeckTool(
+          hub,
+          'deck_pick_element',
+          { action, profileId, tabId },
+          pinCache,
+        )) as unknown as {
           text: string;
           structuredContent: Record<string, unknown>;
         },

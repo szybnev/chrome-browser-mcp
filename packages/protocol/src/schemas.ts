@@ -625,6 +625,29 @@ export const UpdateCheckStatusSchema = z.object({
 });
 export type UpdateCheckStatus = z.infer<typeof UpdateCheckStatusSchema>;
 
+export const PickedElementSchema = z.object({
+  id: z.string(),
+  profileId: z.string().optional(),
+  tabId: z.number().int(),
+  url: z.string(),
+  title: z.string().default(''),
+  frameUrl: z.string().optional(),
+  tag: z.string(),
+  role: z.string().optional(),
+  name: z.string().optional(),
+  textPreview: z.string().optional(),
+  selector: z.string(),
+  xpath: z.string().optional(),
+  domPath: z.string().optional(),
+  playwrightLocator: z.string().optional(),
+  ref: z.string().optional(),
+  inShadowDom: z.boolean().default(false),
+  bbox: BoundingBoxSchema.optional(),
+  promptSnippet: z.string(),
+  pickedAt: z.number(),
+});
+export type PickedElement = z.infer<typeof PickedElementSchema>;
+
 export const DeckStateSchema = z.object({
   brokerVersion: z.string(),
   brokerUrl: z.string(),
@@ -644,5 +667,7 @@ export const DeckStateSchema = z.object({
   recentRecordings: z.array(ScreenRecordingResultSchema).optional(),
   updateStatus: UpdateCheckStatusSchema.nullable().optional(),
   activePolicyBundle: ActivePolicyBundleStatusSchema.nullable().optional(),
+  pickedElement: PickedElementSchema.nullable().optional(),
+  pickerActiveTabId: z.number().int().nullable().optional(),
 });
 export type DeckState = z.infer<typeof DeckStateSchema>;

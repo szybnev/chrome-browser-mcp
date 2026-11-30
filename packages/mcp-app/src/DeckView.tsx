@@ -470,6 +470,25 @@ export function BrowserDeckView({ transport }: BrowserDeckViewProps) {
           </button>
           <button
             type="button"
+            className={`btn small ${deckState.pickerActiveTabId !== null && deckState.pickerActiveTabId !== undefined ? 'primary' : ''}`}
+            disabled={busy || deckState.profiles.length === 0}
+            title="Pick an element on the active browser page (Alt+Shift+E)"
+            onClick={() =>
+              void callDeckTool('deck_pick_element', {
+                action:
+                  deckState.pickerActiveTabId !== null && deckState.pickerActiveTabId !== undefined
+                    ? 'stop'
+                    : 'start',
+                profileId: deckState.defaultProfileId ?? undefined,
+              })
+            }
+          >
+            {deckState.pickerActiveTabId !== null && deckState.pickerActiveTabId !== undefined
+              ? 'Cancel Pick'
+              : 'Pick Element'}
+          </button>
+          <button
+            type="button"
             className={`btn small ${deckState.paused ? 'primary' : 'danger'}`}
             onClick={() => void callDeckTool('deck_set_paused', { paused: !deckState.paused })}
           >
@@ -498,6 +517,63 @@ export function BrowserDeckView({ transport }: BrowserDeckViewProps) {
           </button>
         ))}
       </div>
+
+      {deckState.pickedElement && (
+        <div className="toast-banner" role="status" aria-live="polite" style={{ borderColor: '#0ea5e9' }}>
+          <span
+            className="toast-text"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+          >
+            <strong>Picked &lt;{deckState.pickedElement.tag}&gt;</strong>
+            <code>{deckState.pickedElement.selector}</code>
+          </span>
+          <span className="row">
+            <button
+              type="button"
+              className="btn small primary"
+              onClick={() => {
+                void navigator.clipboard?.writeText(deckState.pickedElement?.promptSnippet ?? '');
+              }}
+            >
+              Copy Prompt
+            </button>
+            <button
+              type="button"
+              className="btn small"
+              onClick={() => {
+                void navigator.clipboard?.writeText(deckState.pickedElement?.selector ?? '');
+              }}
+            >
+              Copy Selector
+            </button>
+            <button
+              type="button"
+              className="btn small"
+              disabled={busy}
+              onClick={() => void callDeckTool('deck_pick_element', { action: 'clear' })}
+            >
+              Clear
+            </button>
+          </span>
+        </div>
+      )}
+
+      {deckState.pickerActiveTabId !== null && deckState.pickerActiveTabId !== undefined && (
+        <div className="toast-banner" role="status" aria-live="polite" style={{ borderColor: '#0ea5e9' }}>
+          <span className="toast-text">
+            Element Picker active on tab {deckState.pickerActiveTabId} — click any element in your browser
+            (Esc to cancel)
+          </span>
+          <button
+            type="button"
+            className="btn small danger"
+            disabled={busy}
+            onClick={() => void callDeckTool('deck_pick_element', { action: 'stop' })}
+          >
+            Cancel Pick
+          </button>
+        </div>
+      )}
 
       {deckState.activeRecording && (
         <div className="toast-banner" role="status" aria-live="polite" style={{ borderColor: '#dc2626' }}>

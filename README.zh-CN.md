@@ -264,6 +264,7 @@ node packages/server/dist/cli.js daemon
 | `browser_audit` / `browser_audit_export`      | 执行 a11y/CWV/存储审计，并导出自包含 **JSON / HTML 会话回放**审计报告                                                                                                           |
 | `browser_webmcp_list` / `browser_webmcp_call` | 发现并调用页面暴露的客户端 WebMCP 工具（`navigator.modelContext`）                                                                                                              |
 | `browser_workflows`                           | 列出、查看、使用 `{{variables}}` 动态回放或导出带多步骤视觉差异断言（`toHaveScreenshot`）的 **Playwright `.spec.ts`** 测试脚本                                                    |
+| `browser_picked_element`                      | 读取用户通过可视化 **Element Picker**（`Alt+Shift+E` 或 **Pick Element** 按钮）点选的页面元素（唯一 CSS 选择器、Playwright 定位器、XPath、DOM 路径与坐标）                       |
 | `browser_deck`                                | 打开或刷新交互式 **Browser Control Deck** MCP App（支持 EN / RU / 中文与深浅主题）                                                                                              |
 
 ---

@@ -264,6 +264,7 @@ Connect any Streamable HTTP MCP client to `http://127.0.0.1:43179/mcp`.
 | `browser_audit` / `browser_audit_export`      | Quick a11y/CWV/storage audit and self-contained **JSON / HTML Session Replay** audit export                                                                                                                                                           |
 | `browser_webmcp_list` / `browser_webmcp_call` | Discover and invoke native client-side WebMCP tools (`navigator.modelContext`)                                                                                                                                                                        |
 | `browser_workflows`                           | List, inspect, replay with `{{variables}}`, or export recorded flows to **Playwright `.spec.ts`** with optional multi-step `toHaveScreenshot(...)` **visual diff assertions**                                                                           |
+| `browser_picked_element`                      | Read the last element visually picked by the user via **Element Picker** (`Alt+Shift+E` or **Pick Element** button) — unique CSS selector, Playwright locator, XPath, DOM path, bounds, and `tabId`                                                  |
 | `browser_deck`                                | Open or refresh the **Browser Control Deck** interactive MCP App (EN / RU / 中文, Dark / Light)                                                                                                                                                       |
 
 ---

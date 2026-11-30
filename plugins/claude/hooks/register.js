@@ -1063,6 +1063,29 @@ function register(on) {
       })
     );
     headerChildren.push(Box({ flexDirection: "row", columnGap: 1, children: controlBarChildren }));
+    if (state.pickedElement) {
+      const el = state.pickedElement;
+      headerChildren.push(
+        Box({
+          borderStyle: "round",
+          paddingX: 1,
+          flexDirection: "row",
+          columnGap: 2,
+          children: [
+            Text({
+              bold: true,
+              color: "cyan",
+              children: [`Picked <${el.tag}> ${el.selector}`]
+            }),
+            Button({
+              key: "pane-clear-picked",
+              label: "Clear",
+              onPress: () => void executeDeckTool($, "deck_pick_element", { action: "clear" }, "action")
+            })
+          ]
+        })
+      );
+    }
     if (state.activeRecording) {
       const rec = state.activeRecording;
       headerChildren.push(

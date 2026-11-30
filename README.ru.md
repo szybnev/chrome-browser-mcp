@@ -264,6 +264,7 @@ node packages/server/dist/cli.js daemon
 | `browser_audit` / `browser_audit_export`      | Аудит a11y/CWV/storage и экспорт самодостаточного **JSON / HTML Session Replay** отчёта                                                                                                                                           |
 | `browser_webmcp_list` / `browser_webmcp_call` | Обнаружение и вызов клиентских WebMCP-инструментов (`navigator.modelContext`)                                                                                                                                                     |
 | `browser_workflows`                           | Просмотр, параметризованный запуск (`{{variables}}`) и экспорт записанных сценариев в **Playwright `.spec.ts`** с многошаговыми визуальными диффами `toHaveScreenshot(...)`                                                       |
+| `browser_picked_element`                      | Чтение последнего элемента, визуально указанного пользователем через **Element Picker** (`Alt+Shift+E` или кнопка **Pick Element**) — CSS-селектор, Playwright-локатор, XPath, DOM-путь, координаты и `tabId`                     |
 | `browser_deck`                                | Открытие или обновление интерактивного MCP App **Browser Control Deck** (EN / RU / 中文, Dark / Light)                                                                                                                            |
 
 ---

@@ -424,7 +424,10 @@ export async function startBrokerDaemon(options?: {
           }
           case '/internal/clear-diagnostics': {
             const target =
-              body.target === 'console' || body.target === 'network' || body.target === 'screenshot'
+              body.target === 'console' ||
+              body.target === 'network' ||
+              body.target === 'screenshot' ||
+              body.target === 'picked'
                 ? body.target
                 : 'all';
             await hub.clearDiagnostics(target);

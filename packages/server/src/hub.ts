@@ -16,6 +16,7 @@ import {
   type NetworkEntry,
   type PageSnapshot,
   type PendingDialog,
+  type PickedElement,
   type RecordedWorkflow,
   type RiskLevel,
   type ScreenRecordingEngine,
@@ -117,7 +118,7 @@ export interface BrowserHubInterface {
   recordScreenshot(record: ScreenshotRecord): void;
   getConsoleEntries(tabId?: number, level?: string, limit?: number): ConsoleEntry[];
   getNetworkEntries(tabId?: number, onlyFailed?: boolean, limit?: number): NetworkEntry[];
-  clearDiagnostics(target: 'console' | 'network' | 'screenshot' | 'all'): Promise<void>;
+  clearDiagnostics(target: 'console' | 'network' | 'screenshot' | 'picked' | 'all'): Promise<void>;
   startScreenRecording(options?: {
     profileId?: string;
     tabId?: number;
@@ -168,6 +169,8 @@ export class BrowserBrokerHub implements BrowserHubInterface {
   private screenRecorder: ScreenRecorderManager;
   private activePolicyBundle: SignedPolicyBundle | null = null;
   private activePolicyBundleStatus: ActivePolicyBundleStatus | null = null;
+  private lastPickedElement: PickedElement | null = null;
+  private pickerActiveTabId: number | null = null;
 
   constructor(
     private readonly dataDir: string,
@@ -429,11 +432,37 @@ export class BrowserBrokerHub implements BrowserHubInterface {
         this.broadcastEvent('paused.updated', { paused: this.paused });
         break;
 
-      case 'event.policy':
-        this.policy = SecurityPolicySchema.parse(msg.policy);
+      case 'event.policy': {
+        const candidate = SecurityPolicySchema.parse(msg.policy);
+        const applied = applyPolicyBundle(candidate, this.activePolicyBundle);
+        this.policy = applied.policy;
         savePersistedPolicy(this.dataDir, this.policy);
         this.broadcastEvent('policy.updated', this.policy);
         break;
+      }
+
+      case 'event.elementPicked': {
+        this.lastPickedElement = {
+          ...msg.element,
+          profileId: msg.element.profileId || entry.info.profileId,
+        };
+        this.pickerActiveTabId = null;
+        this.pushActivity({
+          profileId: entry.info.profileId,
+          tabId: msg.element.tabId,
+          url: msg.element.url,
+          tool: 'element_picker',
+          summary: `Picked <${msg.element.tag}> ${msg.element.selector}`,
+          status: 'ok',
+          engine: 'content-script',
+        });
+        break;
+      }
+
+      case 'event.pickerState': {
+        this.pickerActiveTabId = msg.active ? msg.tabId : null;
+        break;
+      }
 
       case 'event.workflowSaved': {
         const idx = this.workflows.findIndex((w) => w.id === msg.workflow.id);
@@ -880,7 +909,7 @@ export class BrowserBrokerHub implements BrowserHubInterface {
     return false;
   }
 
-  async clearDiagnostics(target: 'console' | 'network' | 'screenshot' | 'all'): Promise<void> {
+  async clearDiagnostics(target: 'console' | 'network' | 'screenshot' | 'picked' | 'all'): Promise<void> {
     if (target === 'console' || target === 'all') {
       this.consoleBuffer = [];
     }
@@ -889,6 +918,9 @@ export class BrowserBrokerHub implements BrowserHubInterface {
     }
     if (target === 'screenshot' || target === 'all') {
       this.latestScreenshot = null;
+    }
+    if (target === 'picked' || target === 'all') {
+      this.lastPickedElement = null;
     }
   }
 
@@ -1141,6 +1173,8 @@ export class BrowserBrokerHub implements BrowserHubInterface {
       recentRecordings: this.screenRecorder.getRecentRecordings(),
       updateStatus: effectiveUpdateStatus,
       activePolicyBundle: this.activePolicyBundleStatus,
+      pickedElement: this.lastPickedElement,
+      pickerActiveTabId: this.pickerActiveTabId,
     };
   }
 
