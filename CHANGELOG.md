@@ -4,6 +4,16 @@ All notable changes to **Chrome Browser MCP** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.4.1] - 2026-11-30
+
+### Added
+
+- **Autonomous Tab Screen Recording (`browser_record`)**: record AI Agent tab activity via CDP `Page.startScreencast` (with `captureVisibleTab` fallback when DevTools is open), exporting local MP4 / WebM / GIF (via `ffmpeg`) or a zero-dependency interactive HTML5 replay player, with live recording controls across Chrome Side Panel and Browser Control Deck (Antigravity, Codex, OpenChamber, OpenCode, Claude Code Mod).
+
+### Fixed
+
+- **Safe Focus (`safe-focus.ts`)**: respect `focus-without-user-activation` Permissions Policy before programmatically focusing elements in Content Script.
+
 ## [2.4.0] - 2026-11-27
 
 ### Added

@@ -37,6 +37,8 @@ export interface ExtensionRuntimeState {
   pendingDialogs: Record<string, PendingDialog>;
   recentActivity: ActivityEvent[];
   recordingTabId: number | null;
+  screenRecordingTabId: number | null;
+  screenRecordingId: string | null;
 }
 
 // In-memory write-through caches invalidated on chrome.storage.onChanged
@@ -140,6 +142,8 @@ export async function loadRuntimeState(): Promise<ExtensionRuntimeState> {
     pendingDialogs: existing?.pendingDialogs ?? {},
     recentActivity: existing?.recentActivity ?? [],
     recordingTabId: existing?.recordingTabId ?? null,
+    screenRecordingTabId: existing?.screenRecordingTabId ?? null,
+    screenRecordingId: existing?.screenRecordingId ?? null,
   };
   return cachedRuntime;
 }

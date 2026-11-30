@@ -671,6 +671,28 @@ export function App() {
         {/* CONTROL TAB */}
         <section role="tabpanel" aria-labelledby="tab-control" hidden={activeTab !== 'control'}>
           <div className="tab-panel-inner panel-fill">
+            {runtime.screenRecordingTabId !== null && (
+              <div className="card paused-banner">
+                <div className="row between center">
+                  <div>
+                    <div className="card-title">
+                      ● REC · {t('status.screenRecording', { tabId: runtime.screenRecordingTabId })}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn small danger"
+                    onClick={() =>
+                      void sendSw({ type: 'sp.stopScreenRecording' })
+                        .then(() => refresh())
+                        .catch(() => {})
+                    }
+                  >
+                    {t('btn.stopScreenRecording')}
+                  </button>
+                </div>
+              </div>
+            )}
             {runtime.paused && (
               <div className="card paused-banner">
                 <div className="card-title">{t('status.paused')}</div>

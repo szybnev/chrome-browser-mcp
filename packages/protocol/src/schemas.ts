@@ -482,6 +482,53 @@ export const ScreenshotRecordSchema = z.object({
 });
 export type ScreenshotRecord = z.infer<typeof ScreenshotRecordSchema>;
 
+export const ScreenRecordingFormatSchema = z.enum(['auto', 'mp4', 'webm', 'gif', 'html']);
+export type ScreenRecordingFormat = z.infer<typeof ScreenRecordingFormatSchema>;
+
+export const ScreenRecordingOutputFormatSchema = z.enum(['mp4', 'webm', 'gif', 'html']);
+export type ScreenRecordingOutputFormat = z.infer<typeof ScreenRecordingOutputFormatSchema>;
+
+export const ScreenRecordingEngineSchema = z.enum(['cdp-screencast', 'tab-capture-fallback']);
+export type ScreenRecordingEngine = z.infer<typeof ScreenRecordingEngineSchema>;
+
+export const ScreenRecordingStatusSchema = z.object({
+  recordingId: z.string(),
+  profileId: z.string(),
+  tabId: z.number().int(),
+  url: z.string().optional(),
+  title: z.string().optional(),
+  engine: ScreenRecordingEngineSchema,
+  startedAt: z.number(),
+  durationMs: z.number().nonnegative(),
+  frameCount: z.number().int().nonnegative(),
+  totalBytes: z.number().int().nonnegative(),
+  maxDurationSec: z.number().int().positive(),
+  maxFrames: z.number().int().positive(),
+  format: ScreenRecordingFormatSchema,
+});
+export type ScreenRecordingStatus = z.infer<typeof ScreenRecordingStatusSchema>;
+
+export const ScreenRecordingResultSchema = z.object({
+  recordingId: z.string(),
+  profileId: z.string(),
+  tabId: z.number().int(),
+  url: z.string().optional(),
+  title: z.string().optional(),
+  engine: ScreenRecordingEngineSchema,
+  format: ScreenRecordingOutputFormatSchema,
+  outputPath: z.string(),
+  durationMs: z.number().nonnegative(),
+  frameCount: z.number().int().nonnegative(),
+  fileSizeBytes: z.number().int().nonnegative(),
+  width: z.number().int().nonnegative().optional(),
+  height: z.number().int().nonnegative().optional(),
+  usedFfmpeg: z.boolean(),
+  note: z.string().optional(),
+  startedAt: z.number(),
+  stoppedAt: z.number(),
+});
+export type ScreenRecordingResult = z.infer<typeof ScreenRecordingResultSchema>;
+
 export const UpdateCheckStatusSchema = z.object({
   currentVersion: z.string(),
   latestVersion: z.string(),
@@ -508,6 +555,8 @@ export const DeckStateSchema = z.object({
   recentFailedNetwork: z.array(NetworkEntrySchema),
   workflows: z.array(RecordedWorkflowSchema),
   latestScreenshot: ScreenshotRecordSchema.nullable(),
+  activeRecording: ScreenRecordingStatusSchema.nullable().optional(),
+  recentRecordings: z.array(ScreenRecordingResultSchema).optional(),
   updateStatus: UpdateCheckStatusSchema.nullable().optional(),
 });
 export type DeckState = z.infer<typeof DeckStateSchema>;

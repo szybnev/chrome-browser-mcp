@@ -1,5 +1,10 @@
 import { spawn } from 'node:child_process';
-import { type DeckState, SecurityPolicySchema, type UpdateCheckStatus } from '@chrome-browser-mcp/protocol';
+import {
+  type DeckState,
+  type ScreenRecordingResult,
+  SecurityPolicySchema,
+  type UpdateCheckStatus,
+} from '@chrome-browser-mcp/protocol';
 import { z } from 'zod';
 import type { BrowserHubInterface } from './hub.js';
 
@@ -15,6 +20,7 @@ export const DECK_TOOL_NAMES = [
   'deck_create_pin',
   'deck_handle_dialog',
   'deck_check_updates',
+  'deck_stop_recording',
 ] as const;
 
 export type DeckToolName = (typeof DECK_TOOL_NAMES)[number];
@@ -25,6 +31,7 @@ export interface DeckToolStructuredResult {
   expiresAt?: number;
   copied?: boolean;
   updateStatus?: UpdateCheckStatus;
+  recording?: ScreenRecordingResult;
 }
 
 export interface DeckToolExecutionResult {
@@ -225,6 +232,17 @@ export async function executeDeckTool(
         ? `Update available: v${updateStatus.latestVersion} (current v${updateStatus.currentVersion})`
         : `Up to date (v${updateStatus.currentVersion})`;
       return { text, structuredContent: { state, updateStatus } };
+    }
+
+    case 'deck_stop_recording': {
+      const recording = await hub.stopScreenRecording({
+        reason: 'Stopped by user in Browser Control Deck',
+      });
+      const state = await hub.getDeckState();
+      return {
+        text: `Recording saved to ${recording.outputPath}`,
+        structuredContent: { state, recording },
+      };
     }
   }
 }

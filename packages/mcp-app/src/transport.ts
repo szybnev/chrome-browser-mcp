@@ -1,4 +1,4 @@
-import type { DeckState, UpdateCheckStatus } from '@chrome-browser-mcp/protocol';
+import type { DeckState, ScreenRecordingResult, UpdateCheckStatus } from '@chrome-browser-mcp/protocol';
 
 export type DeckTab = 'overview' | 'timeline' | 'devtools' | 'workflows' | 'security';
 
@@ -9,6 +9,7 @@ export interface ToolStructuredPayload {
   expiresAt?: number;
   copied?: boolean;
   updateStatus?: UpdateCheckStatus;
+  recording?: ScreenRecordingResult;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { APP_VERSION, type BrokerToExtensionMessage } from '@chrome-browser-mcp/protocol';
@@ -205,6 +205,7 @@ describe('Broker Daemon, WebSocket Hub & Streamable HTTP MCP', () => {
     expect(toolNames).toContain('browser_downloads');
     expect(toolNames).toContain('browser_emulate');
     expect(toolNames).toContain('browser_audit_export');
+    expect(toolNames).toContain('browser_record');
 
     // Privileged mutating deck_* tools must reject calls missing deckSecret
     const unauthDeckMut = await mcpPost({
@@ -460,5 +461,150 @@ describe('Broker Daemon, WebSocket Hub & Streamable HTTP MCP', () => {
     expect(checkCalls).toBe(1);
 
     ws.close();
+  });
+
+  it('records tab screencast end-to-end via browser_record and deck_stop_recording', async () => {
+    const port = 49100 + Math.floor(Math.random() * 500);
+    const dataDir = createTempDataDir();
+    activeBroker = await startBrokerDaemon({ port, dataDir });
+
+    const ext = await connectMockExtension(
+      activeBroker.config.wsUrl,
+      activeBroker.config.token,
+      'chrome-rec',
+    );
+
+    const tinyPng =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+    ext.ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8')) as BrokerToExtensionMessage;
+      if (msg.type === 'rpc.request' && msg.method === 'page.recordStart') {
+        const recordingId = String(msg.params.recordingId ?? 'rec-test');
+        // Emit two frames right away
+        ext.ws.send(
+          JSON.stringify({
+            type: 'event.screencastFrame',
+            recordingId,
+            tabId: 77,
+            data: tinyPng,
+            mimeType: 'image/png',
+            timestamp: Date.now(),
+            width: 1280,
+            height: 720,
+          }),
+        );
+        ext.ws.send(
+          JSON.stringify({
+            type: 'event.screencastFrame',
+            recordingId,
+            tabId: 77,
+            data: tinyPng,
+            mimeType: 'image/png',
+            timestamp: Date.now() + 180,
+            width: 1280,
+            height: 720,
+          }),
+        );
+        ext.ws.send(
+          JSON.stringify({
+            type: 'rpc.response',
+            id: msg.id,
+            ok: true,
+            result: {
+              recordingId,
+              tabId: 77,
+              url: 'https://example.com/demo',
+              title: 'Demo Page',
+              engine: 'cdp-screencast',
+            },
+          }),
+        );
+      } else if (msg.type === 'rpc.request' && msg.method === 'page.recordStop') {
+        ext.ws.send(
+          JSON.stringify({
+            type: 'rpc.response',
+            id: msg.id,
+            ok: true,
+            result: { stopped: true },
+          }),
+        );
+      }
+    });
+
+    const mcpPost = async (body: unknown) => {
+      const res = await fetch(activeBroker!.config.mcpUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-broker-token': activeBroker!.config.token,
+        },
+        body: JSON.stringify(body),
+      });
+      const text = await res.text();
+      const dataLine = text.split('\n').find((l) => l.startsWith('data: '));
+      return JSON.parse(dataLine ? dataLine.slice(6) : text);
+    };
+
+    const startRes = await mcpPost({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'browser_record',
+        arguments: { action: 'start', tabId: 77, format: 'html' },
+      },
+    });
+    expect(startRes.result?.isError).not.toBe(true);
+    const recordingId = startRes.result?.structuredContent?.active?.recordingId as string;
+    expect(recordingId).toBeTruthy();
+
+    // Deck state reflects active recording
+    const deckStateWhileRec = await activeBroker.hub.getDeckState();
+    expect(deckStateWhileRec.activeRecording?.recordingId).toBe(recordingId);
+    expect(deckStateWhileRec.activeRecording?.tabId).toBe(77);
+
+    // Stop via browser_record
+    const stopRes = await mcpPost({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'browser_record',
+        arguments: { action: 'stop', recordingId },
+      },
+    });
+    expect(stopRes.result?.isError).not.toBe(true);
+    const saved = stopRes.result?.structuredContent?.recording as {
+      outputPath: string;
+      format: string;
+      frameCount: number;
+    };
+    expect(saved.format).toBe('html');
+    expect(saved.frameCount).toBe(2);
+    expect(existsSync(saved.outputPath)).toBe(true);
+
+    // Start second recording and stop via /internal/deck-tool (deck_stop_recording)
+    await activeBroker.hub.startScreenRecording({ tabId: 77, format: 'html' });
+    const deckStopRes = await fetch(`${activeBroker.config.brokerUrl}/internal/deck-tool`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-broker-token': activeBroker.config.token,
+      },
+      body: JSON.stringify({ name: 'deck_stop_recording', arguments: {} }),
+    });
+    expect(deckStopRes.status).toBe(200);
+    const deckStopJson = (await deckStopRes.json()) as {
+      ok: boolean;
+      data: { recording?: { outputPath: string }; state?: { activeRecording: unknown } };
+    };
+    expect(deckStopJson.ok).toBe(true);
+    expect(deckStopJson.data.recording?.outputPath).toBeTruthy();
+    expect(existsSync(deckStopJson.data.recording!.outputPath)).toBe(true);
+    expect(deckStopJson.data.state?.activeRecording).toBeNull();
+
+    ext.ws.close();
   });
 });

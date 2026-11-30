@@ -116,6 +116,12 @@ export function BrowserDeckView({ transport }: BrowserDeckViewProps) {
             showNotice(`${translate(locale, 'status.copied')} (${structured.pin})`, 'success');
           }
         }
+        if (structured?.recording?.outputPath) {
+          showNotice(
+            translate(locale, 'status.savedTo', { path: structured.recording.outputPath }),
+            'success',
+          );
+        }
       } catch (err) {
         showNotice(err instanceof Error ? err.message : String(err), 'error');
       } finally {
@@ -493,6 +499,33 @@ export function BrowserDeckView({ transport }: BrowserDeckViewProps) {
         ))}
       </div>
 
+      {deckState.activeRecording && (
+        <div className="toast-banner" role="status" aria-live="polite" style={{ borderColor: '#dc2626' }}>
+          <span
+            className="toast-text"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}
+          >
+            <strong style={{ color: '#ef4444' }}>
+              ● REC · {tr('status.screenRecording', { tabId: deckState.activeRecording.tabId })}
+            </strong>
+            <span className="muted">
+              {tr('status.screenRecordingMeta', {
+                frames: deckState.activeRecording.frameCount,
+                seconds: (deckState.activeRecording.durationMs / 1000).toFixed(1),
+              })}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="btn small danger"
+            disabled={busy}
+            onClick={() => void callDeckTool('deck_stop_recording')}
+          >
+            {tr('btn.stopScreenRecording')}
+          </button>
+        </div>
+      )}
+
       {deckState.updateStatus?.updateAvailable &&
         dismissedUpdateVersion !== deckState.updateStatus.latestVersion && (
           <div className="toast-banner" role="status" aria-live="polite">
@@ -694,6 +727,42 @@ export function BrowserDeckView({ transport }: BrowserDeckViewProps) {
                 >
                   {tr('btn.clear')}
                 </button>
+              </div>
+            )}
+
+            {deckState.recentRecordings && deckState.recentRecordings.length > 0 && (
+              <div className="card">
+                <div className="row-between">
+                  <strong>
+                    {tr('section.recentRecordings')} ({deckState.recentRecordings.length})
+                  </strong>
+                </div>
+                {deckState.recentRecordings.slice(0, 5).map((rec) => (
+                  <div key={rec.recordingId} className="item-row">
+                    <div className="item-meta">
+                      <div className="item-title">
+                        <span className="pill">{rec.format.toUpperCase()}</span>{' '}
+                        {rec.title || `Tab #${rec.tabId}`} · {(rec.durationMs / 1000).toFixed(1)}s ·{' '}
+                        {rec.frameCount}f ({Math.round(rec.fileSizeBytes / 1024)} KB)
+                      </div>
+                      <div className="item-sub" style={{ wordBreak: 'break-all' }}>
+                        {rec.outputPath}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() => {
+                        const copyFn = transport.copyText ?? copyTextInBrowser;
+                        void copyFn(rec.outputPath).then((ok) => {
+                          if (ok) showNotice(tr('status.copied'), 'success');
+                        });
+                      }}
+                    >
+                      {tr('status.clickToCopy')}
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
 

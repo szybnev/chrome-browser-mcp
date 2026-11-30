@@ -1623,6 +1623,145 @@ export function createBrowserMcpServer(
   );
 
   // -------------------------------------------------------------------------
+  // 19. browser_record (Autonomous Tab Screen Recording via CDP Screencast)
+  // -------------------------------------------------------------------------
+
+  server.registerTool(
+    'browser_record',
+    {
+      title: 'Record Browser Tab Screen',
+      description:
+        'Start, stop, or check autonomous tab screen recording via CDP Page.startScreencast (with automatic captureVisibleTab fallback if DevTools is open). Saves local MP4/WebM/GIF (when ffmpeg is installed) or a self-contained interactive HTML5 screencast replay and returns the saved file path.',
+      inputSchema: z.object({
+        action: z.enum(['start', 'stop', 'status']),
+        tabId: z.number().int().optional().describe('Target tab ID in the AI Agent group (for start)'),
+        profileId: z.string().optional(),
+        format: z
+          .enum(['auto', 'mp4', 'webm', 'gif', 'html'])
+          .default('auto')
+          .describe('Output format: auto picks mp4 if ffmpeg is available, else self-contained html player'),
+        outputPath: z
+          .string()
+          .optional()
+          .describe(
+            'Optional local file path to save the recording (defaults to ~/.chrome-browser-mcp/recordings/)',
+          ),
+        quality: z.number().int().min(20).max(95).default(75).describe('JPEG frame quality (20-95)'),
+        maxWidth: z.number().int().min(320).max(1920).default(1280).describe('Maximum capture width in px'),
+        maxHeight: z.number().int().min(240).max(1080).default(720).describe('Maximum capture height in px'),
+        everyNthFrame: z
+          .number()
+          .int()
+          .min(1)
+          .max(10)
+          .default(1)
+          .describe('Capture every Nth compositor frame (higher = smaller file, lower FPS)'),
+        maxDurationSec: z
+          .number()
+          .int()
+          .min(5)
+          .max(300)
+          .default(60)
+          .describe('Safety cap in seconds before auto-stopping'),
+        maxFrames: z
+          .number()
+          .int()
+          .min(10)
+          .max(1800)
+          .default(600)
+          .describe('Safety cap on total frames captured'),
+        recordingId: z.string().optional().describe('Optional recording ID (for stop)'),
+      }),
+    },
+    async ({
+      action,
+      tabId,
+      profileId,
+      format,
+      outputPath,
+      quality,
+      maxWidth,
+      maxHeight,
+      everyNthFrame,
+      maxDurationSec,
+      maxFrames,
+      recordingId,
+    }) => {
+      try {
+        if (action === 'status') {
+          const status = await hub.getScreenRecordingStatus();
+          const lines: string[] = [];
+          if (status.active) {
+            lines.push(
+              `Active recording: id=${status.active.recordingId} tab=${status.active.tabId} engine=${status.active.engine} frames=${status.active.frameCount}/${status.active.maxFrames} elapsed=${(status.active.durationMs / 1000).toFixed(1)}s/${status.active.maxDurationSec}s format=${status.active.format}`,
+            );
+          } else {
+            lines.push('No active screen recording.');
+          }
+          lines.push(
+            `ffmpeg available: ${status.ffmpegAvailable ? 'yes (mp4/webm/gif/html)' : 'no (html replay)'}`,
+          );
+          if (status.recent.length > 0) {
+            lines.push('Recent recordings:');
+            for (const rec of status.recent.slice(0, 5)) {
+              lines.push(
+                `- [${rec.format}] ${rec.outputPath} (${rec.frameCount} frames, ${(rec.durationMs / 1000).toFixed(1)}s, ${Math.round(rec.fileSizeBytes / 1024)} KB)`,
+              );
+            }
+          }
+          return {
+            content: [{ type: 'text', text: lines.join('\n') }],
+            structuredContent: status,
+          };
+        }
+
+        if (action === 'start') {
+          const started = await hub.startScreenRecording({
+            profileId,
+            tabId,
+            format,
+            outputPath,
+            quality,
+            maxWidth,
+            maxHeight,
+            everyNthFrame,
+            maxDurationSec,
+            maxFrames,
+          });
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Started screen recording (id=${started.recordingId}) on tab ${started.tabId} via ${started.engine} (format=${started.format}, maxDuration=${started.maxDurationSec}s, maxFrames=${started.maxFrames}). Call browser_record with action="stop" when finished.`,
+              },
+            ],
+            structuredContent: { active: started },
+          };
+        }
+
+        const result = await hub.stopScreenRecording({
+          recordingId,
+          format: format === 'auto' ? undefined : format,
+          outputPath,
+        });
+        const dims = result.width && result.height ? `, ${result.width}x${result.height}` : '';
+        const noteLine = result.note ? `\nNote: ${result.note}` : '';
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `Screen recording saved to: ${result.outputPath}\nFormat: ${result.format} (${result.usedFfmpeg ? 'ffmpeg' : 'built-in HTML5 player'}) · Engine: ${result.engine} · ${result.frameCount} frame(s) · ${(result.durationMs / 1000).toFixed(1)}s${dims} · ${Math.round(result.fileSizeBytes / 1024)} KB${noteLine}`,
+            },
+          ],
+          structuredContent: { recording: result },
+        };
+      } catch (err) {
+        return errorResult(err);
+      }
+    },
+  );
+
+  // -------------------------------------------------------------------------
   // 15. browser_deck — Multi-Host MCP App Entrypoint (Antigravity + Codex + Claude)
   // -------------------------------------------------------------------------
 
@@ -1911,6 +2050,26 @@ export function createBrowserMcpServer(
       assertDeckSecret(supplied);
       return toDeckToolResponse(
         (await executeDeckTool(hub, 'deck_check_updates', {}, pinCache)) as unknown as {
+          text: string;
+          structuredContent: Record<string, unknown>;
+        },
+      );
+    },
+  );
+
+  server.registerTool(
+    'deck_stop_recording',
+    {
+      title: 'Deck: Stop Active Screen Recording',
+      inputSchema: z.object({
+        deckSecret: z.string().optional(),
+      }),
+      _meta: APP_ONLY_META,
+    },
+    async ({ deckSecret: supplied }) => {
+      assertDeckSecret(supplied);
+      return toDeckToolResponse(
+        (await executeDeckTool(hub, 'deck_stop_recording', {}, pinCache)) as unknown as {
           text: string;
           structuredContent: Record<string, unknown>;
         },

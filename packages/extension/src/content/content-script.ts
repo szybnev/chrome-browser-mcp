@@ -5,6 +5,7 @@ import type {
   RecordedStep,
   SnapshotNode,
 } from '@chrome-browser-mcp/protocol';
+import { safeFocus } from './safe-focus.js';
 
 declare global {
   interface Window {
@@ -1328,7 +1329,7 @@ if (!window.__CHROME_BROWSER_MCP_LOADED__) {
         return { ok: true, coords: { x, y }, needsCdpClick: true, detail: `Target (${x}, ${y})` };
       }
       if (el instanceof HTMLElement) {
-        el.focus({ preventScroll: true });
+        safeFocus(el, { preventScroll: true });
         el.click();
       } else {
         el.dispatchEvent(
@@ -1377,7 +1378,7 @@ if (!window.__CHROME_BROWSER_MCP_LOADED__) {
         if (submitChallenge) return { ok: false, error: submitChallenge };
       }
       el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-      if (el instanceof HTMLElement) el.focus();
+      if (el instanceof HTMLElement) safeFocus(el);
       const rect = el.getBoundingClientRect();
       showClickPulse(Math.round(rect.left + rect.width / 2), Math.round(rect.top + rect.height / 2), rect);
 

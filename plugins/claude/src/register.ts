@@ -11,7 +11,12 @@
  *    using strictly the sandboxed Claude Code Mods API (`$.env`, `$.fs`, `$.http`,
  *    `$.store`, `$.clock`, `$.command`, `$.ui`) with zero Node.js built-in imports.
  */
-import type { DeckState, TabInfo, UpdateCheckStatus } from '@chrome-browser-mcp/protocol';
+import type {
+  DeckState,
+  ScreenRecordingResult,
+  TabInfo,
+  UpdateCheckStatus,
+} from '@chrome-browser-mcp/protocol';
 import { type I18nKey, type Locale, resolveLocale, translate } from '../../../packages/protocol/dist/i18n.js';
 
 const READ_ONLY_DOMAIN_PRESETS = ['mail.google.com', 'github.com', 'linear.app'] as const;
@@ -29,6 +34,7 @@ export interface DeckToolCallResponse {
   expiresAt?: number;
   copied?: boolean;
   updateStatus?: UpdateCheckStatus;
+  recording?: ScreenRecordingResult;
 }
 
 // ---------------------------------------------------------------------------
@@ -272,6 +278,9 @@ async function executeDeckTool(
       pairingPin = { pin: data.pin, expiresAt: data.expiresAt };
       notice = data.copied ? `${tr('status.copied')} (${data.pin})` : `PIN: ${data.pin} (valid 2m)`;
     }
+    if (mode === 'action' && data.recording?.outputPath) {
+      notice = tr('status.savedTo', { path: data.recording.outputPath });
+    }
     if (mode === 'action' && data.updateStatus) {
       const upd = data.updateStatus;
       if (upd.updateAvailable) {
@@ -346,6 +355,10 @@ export function register(on: ModHookRegistrar): void {
       await executeDeckTool($, 'deck_set_paused', { paused: arg === 'pause' }, 'action');
       return { text: arg === 'pause' ? 'Browser automation paused.' : 'Browser automation resumed.' };
     }
+    if (arg === 'stop-record' || arg === 'stop-recording') {
+      await executeDeckTool($, 'deck_stop_recording', {}, 'action');
+      return { text: notice || 'Screen recording stopped.' };
+    }
     if (arg === 'pin') {
       await executeDeckTool($, 'deck_create_pin', {}, 'action');
       return {
@@ -401,12 +414,21 @@ export function register(on: ModHookRegistrar): void {
     const tabs = activeProfileId && state ? (state.tabs[activeProfileId] ?? []) : [];
     const agentCount = tabs.filter((t) => t.inAgentGroup).length;
     const firstApproval = state?.pendingApprovals[0];
+    const activeRec = state?.activeRecording ?? null;
 
     const children: unknown[] = [
       Text({
         bold: true,
-        color: state?.paused ? 'yellow' : state?.profiles.length ? 'green' : 'gray',
-        children: [state?.paused ? '⏸ Chrome' : state?.profiles.length ? '● Chrome' : '○ Chrome'],
+        color: state?.paused ? 'yellow' : activeRec ? 'red' : state?.profiles.length ? 'green' : 'gray',
+        children: [
+          state?.paused
+            ? '⏸ Chrome'
+            : activeRec
+              ? `● REC Tab #${activeRec.tabId}`
+              : state?.profiles.length
+                ? '● Chrome'
+                : '○ Chrome',
+        ],
       }),
       Text({
         dimColor: true,
@@ -419,6 +441,17 @@ export function register(on: ModHookRegistrar): void {
         ],
       }),
     ];
+
+    if (activeRec) {
+      children.push(
+        Button({
+          key: 'band-stop-rec',
+          label: tr('btn.stopScreenRecording'),
+          plain: true,
+          onPress: () => void executeDeckTool($, 'deck_stop_recording', {}, 'action'),
+        }),
+      );
+    }
 
     if (firstApproval) {
       children.push(
@@ -648,6 +681,39 @@ export function register(on: ModHookRegistrar): void {
     );
 
     headerChildren.push(Box({ flexDirection: 'row', columnGap: 1, children: controlBarChildren }));
+
+    if (state.activeRecording) {
+      const rec = state.activeRecording;
+      headerChildren.push(
+        Box({
+          borderStyle: 'round',
+          paddingX: 1,
+          flexDirection: 'row',
+          columnGap: 2,
+          children: [
+            Text({
+              bold: true,
+              color: 'red',
+              children: [`● REC · ${tr('status.screenRecording', { tabId: rec.tabId })}`],
+            }),
+            Text({
+              dimColor: true,
+              children: [
+                tr('status.screenRecordingMeta', {
+                  frames: rec.frameCount,
+                  seconds: (rec.durationMs / 1000).toFixed(1),
+                }),
+              ],
+            }),
+            Button({
+              key: 'pane-stop-rec',
+              label: tr('btn.stopScreenRecording'),
+              onPress: () => void executeDeckTool($, 'deck_stop_recording', {}, 'action'),
+            }),
+          ],
+        }),
+      );
+    }
 
     if (state.updateStatus?.updateAvailable && dismissedUpdateVersion !== state.updateStatus.latestVersion) {
       const upd = state.updateStatus;

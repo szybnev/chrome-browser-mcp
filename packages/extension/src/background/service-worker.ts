@@ -16,6 +16,7 @@ import {
   type PendingDialog,
   type RecordedStep,
   type RecordedWorkflow,
+  type ScreenRecordingEngine,
   SecurityPolicySchema,
   type StepOutcome,
   type TabInfo,
@@ -51,6 +52,73 @@ const sidePanelPorts = new Set<chrome.runtime.Port>();
 let activeRecordingSteps: RecordedStep[] = [];
 let activeRecordingStartUrl = '';
 
+interface ActiveScreenRecording {
+  recordingId: string;
+  tabId: number;
+  windowId: number;
+  url?: string;
+  title?: string;
+  engine: ScreenRecordingEngine;
+  startedAt: number;
+  frameCount: number;
+  maxDurationSec: number;
+  maxFrames: number;
+  fallbackTimer: ReturnType<typeof setInterval> | null;
+  durationTimer: ReturnType<typeof setTimeout> | null;
+  fallbackBusy: boolean;
+}
+
+let activeScreenRecording: ActiveScreenRecording | null = null;
+
+async function stopActiveScreenRecording(
+  reason: string,
+  notifyBroker: boolean,
+): Promise<{
+  recordingId: string;
+  tabId: number;
+  engine: ScreenRecordingEngine;
+  frameCount: number;
+  durationMs: number;
+} | null> {
+  const rec = activeScreenRecording;
+  if (!rec) return null;
+  activeScreenRecording = null;
+
+  if (rec.fallbackTimer) {
+    clearInterval(rec.fallbackTimer);
+    rec.fallbackTimer = null;
+  }
+  if (rec.durationTimer) {
+    clearTimeout(rec.durationTimer);
+    rec.durationTimer = null;
+  }
+
+  if (rec.engine === 'cdp-screencast') {
+    await cdp.stopScreencast(rec.tabId).catch(() => {});
+  }
+
+  await saveRuntimeState({ screenRecordingTabId: null, screenRecordingId: null });
+  await updateBadge();
+  await notifySidePanel();
+
+  if (notifyBroker) {
+    sendToBroker({
+      type: 'event.recordingStopped',
+      recordingId: rec.recordingId,
+      tabId: rec.tabId,
+      reason,
+    });
+  }
+
+  return {
+    recordingId: rec.recordingId,
+    tabId: rec.tabId,
+    engine: rec.engine,
+    frameCount: rec.frameCount,
+    durationMs: Math.max(0, Date.now() - rec.startedAt),
+  };
+}
+
 const cdp = new CdpManager({
   onConsole: (entry) => {
     sendToBroker({ type: 'event.console', entry });
@@ -58,12 +126,41 @@ const cdp = new CdpManager({
   onNetwork: (entry) => {
     sendToBroker({ type: 'event.network', entry });
   },
-  onDetachChange: () => {
+  onDetachChange: (tabId, attached) => {
+    if (
+      !attached &&
+      activeScreenRecording?.tabId === tabId &&
+      activeScreenRecording.engine === 'cdp-screencast'
+    ) {
+      void stopActiveScreenRecording('Chrome debugger detached from recorded tab', true);
+    }
     void pushTabsSnapshotToBroker();
     void notifySidePanel();
   },
   onDialog: (tabId, dialog) => {
     void handleDialogEvent(tabId, dialog);
+  },
+  onScreencastFrame: (tabId, frame) => {
+    const rec = activeScreenRecording;
+    if (!rec || rec.tabId !== tabId || rec.engine !== 'cdp-screencast') return;
+    if (rec.frameCount >= rec.maxFrames) {
+      void stopActiveScreenRecording(`Reached maximum frame limit (${rec.maxFrames})`, true);
+      return;
+    }
+    rec.frameCount += 1;
+    sendToBroker({
+      type: 'event.screencastFrame',
+      recordingId: rec.recordingId,
+      tabId,
+      data: frame.data,
+      mimeType: 'image/jpeg',
+      timestamp: frame.timestamp,
+      width: frame.width,
+      height: frame.height,
+    });
+    if (rec.frameCount >= rec.maxFrames) {
+      void stopActiveScreenRecording(`Reached maximum frame limit (${rec.maxFrames})`, true);
+    }
   },
 });
 
@@ -167,6 +264,9 @@ chrome.commands.onCommand.addListener(async (command) => {
   const runtime = await loadRuntimeState();
   const nextPaused = !runtime.paused;
   await saveRuntimeState({ paused: nextPaused });
+  if (nextPaused && activeScreenRecording) {
+    await stopActiveScreenRecording('Stopped because automation was paused via shortcut', true);
+  }
   sendToBroker({ type: 'event.paused', paused: nextPaused });
   await updateBadge();
   await notifySidePanel();
@@ -194,6 +294,15 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status === 'loading' || changeInfo.url !== undefined) {
     injectedTabs.delete(tabId);
   }
+  if (changeInfo.url !== undefined && activeScreenRecording?.tabId === tabId) {
+    const nextUrl = changeInfo.url;
+    void loadSettings().then((settings) => {
+      const blocked = isUrlBlocked(nextUrl, settings.policy.blockedDomains, settings.policy.allowedDomains);
+      if (blocked.blocked && activeScreenRecording?.tabId === tabId) {
+        void stopActiveScreenRecording(`Tab navigated to blocked domain (${blocked.reason})`, true);
+      }
+    });
+  }
   if (
     changeInfo.status === 'complete' ||
     changeInfo.title !== undefined ||
@@ -206,6 +315,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
 chrome.tabs.onCreated.addListener(() => scheduleTabSync());
 chrome.tabs.onRemoved.addListener((tabId) => {
   injectedTabs.delete(tabId);
+  if (activeScreenRecording?.tabId === tabId) {
+    void stopActiveScreenRecording('Recorded tab was closed', true);
+  }
   scheduleTabSync();
 });
 chrome.tabs.onActivated.addListener(() => scheduleTabSync());
@@ -225,6 +337,9 @@ async function updateBadge(): Promise<void> {
   if (runtime.paused) {
     await chrome.action.setBadgeText({ text: 'HOLD' });
     await chrome.action.setBadgeBackgroundColor({ color: '#ef4444' });
+  } else if (runtime.screenRecordingTabId !== null || activeScreenRecording !== null) {
+    await chrome.action.setBadgeText({ text: 'REC' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#dc2626' });
   } else if (runtime.pendingApprovals.length > 0) {
     await chrome.action.setBadgeText({ text: String(runtime.pendingApprovals.length) });
     await chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' });
@@ -444,6 +559,9 @@ async function connectBrokerOnce(): Promise<void> {
         keepaliveTimer = null;
       }
       if (socket === ws) socket = null;
+      if (activeScreenRecording) {
+        await stopActiveScreenRecording('Broker connection closed', false);
+      }
       const reason =
         ev.code === 4001
           ? 'Invalid pairing token — pair at http://127.0.0.1:43179/pair or run node packages/server/dist/cli.js token in the repo'
@@ -497,7 +615,11 @@ async function handleBrokerMessage(
       await notifySidePanel();
     } else if (msg.event === 'paused.updated') {
       const payload = msg.payload as { paused?: boolean };
-      await saveRuntimeState({ paused: Boolean(payload.paused) });
+      const isPaused = Boolean(payload.paused);
+      await saveRuntimeState({ paused: isPaused });
+      if (isPaused && activeScreenRecording) {
+        await stopActiveScreenRecording('Stopped because automation was paused', false);
+      }
       await updateBadge();
       await notifySidePanel();
     } else if (msg.event === 'policy.updated') {
@@ -1708,6 +1830,148 @@ async function dispatchRpc(method: ExtensionRpcMethod, params: Record<string, un
       return { permissionRequired: false, downloads };
     }
 
+    case 'page.recordStart': {
+      const runtime = await loadRuntimeState();
+      if (runtime.paused) {
+        throw new Error('Automation is paused (Alt+Shift+P)');
+      }
+      if (activeScreenRecording) {
+        throw new Error(
+          `Screen recording is already active (id=${activeScreenRecording.recordingId}, tab=${activeScreenRecording.tabId})`,
+        );
+      }
+      const tab = await resolveAccessibleTab(params.tabId as number | undefined);
+      const recordingId = String(params.recordingId || `rec-${Date.now().toString(36)}`);
+      const quality = Math.max(20, Math.min(95, Number(params.quality ?? 75)));
+      const maxWidth = Math.max(320, Math.min(1920, Number(params.maxWidth ?? 1280)));
+      const maxHeight = Math.max(240, Math.min(1080, Number(params.maxHeight ?? 720)));
+      const everyNthFrame = Math.max(1, Math.min(10, Number(params.everyNthFrame ?? 1)));
+      const fallbackFps = Math.max(1, Math.min(5, Number(params.fallbackFps ?? 2)));
+      const maxDurationSec = Math.max(5, Math.min(300, Number(params.maxDurationSec ?? 60)));
+      const maxFrames = Math.max(10, Math.min(1800, Number(params.maxFrames ?? 600)));
+
+      const rec: ActiveScreenRecording = {
+        recordingId,
+        tabId: tab.id,
+        windowId: tab.windowId,
+        url: tab.url,
+        title: tab.title,
+        engine: 'cdp-screencast',
+        startedAt: Date.now(),
+        frameCount: 0,
+        maxDurationSec,
+        maxFrames,
+        fallbackTimer: null,
+        durationTimer: null,
+        fallbackBusy: false,
+      };
+      activeScreenRecording = rec;
+
+      const cdpStarted = await cdp
+        .startScreencast(tab.id, {
+          format: 'jpeg',
+          quality,
+          maxWidth,
+          maxHeight,
+          everyNthFrame,
+        })
+        .catch(() => false);
+
+      if (!cdpStarted) {
+        // Fallback when user has Chrome DevTools open on this tab: captureVisibleTab polling
+        rec.engine = 'tab-capture-fallback';
+        const captureOneFallbackFrame = async () => {
+          const current = activeScreenRecording;
+          if (!current || current.recordingId !== recordingId || current.fallbackBusy) return;
+          if (current.frameCount >= current.maxFrames) {
+            void stopActiveScreenRecording(`Reached maximum frame limit (${current.maxFrames})`, true);
+            return;
+          }
+          current.fallbackBusy = true;
+          try {
+            const liveTab = await chrome.tabs.get(current.tabId);
+            if (!liveTab.active) return;
+            const dataUrl = await chrome.tabs.captureVisibleTab(liveTab.windowId, {
+              format: 'jpeg',
+              quality,
+            });
+            const base64 = dataUrl.split(',')[1] ?? '';
+            if (base64 && activeScreenRecording?.recordingId === recordingId) {
+              current.frameCount += 1;
+              sendToBroker({
+                type: 'event.screencastFrame',
+                recordingId,
+                tabId: current.tabId,
+                data: base64,
+                mimeType: 'image/jpeg',
+                timestamp: Date.now(),
+              });
+              if (current.frameCount >= current.maxFrames) {
+                void stopActiveScreenRecording(`Reached maximum frame limit (${current.maxFrames})`, true);
+              }
+            }
+          } catch {
+            // Transient capture error (e.g. tab navigating or window minimized)
+          } finally {
+            if (activeScreenRecording?.recordingId === recordingId) {
+              activeScreenRecording.fallbackBusy = false;
+            }
+          }
+        };
+
+        void captureOneFallbackFrame();
+        rec.fallbackTimer = setInterval(
+          () => void captureOneFallbackFrame(),
+          Math.max(200, Math.round(1000 / fallbackFps)),
+        );
+      }
+
+      rec.durationTimer = setTimeout(() => {
+        if (activeScreenRecording?.recordingId === recordingId) {
+          void stopActiveScreenRecording(`Reached maximum duration (${maxDurationSec}s)`, true);
+        }
+      }, maxDurationSec * 1000);
+
+      await saveRuntimeState({ screenRecordingTabId: tab.id, screenRecordingId: recordingId });
+      await updateBadge();
+      await notifySidePanel();
+
+      return {
+        recordingId,
+        tabId: tab.id,
+        url: tab.url,
+        title: tab.title,
+        engine: rec.engine,
+      };
+    }
+
+    case 'page.recordStop': {
+      const requestedId = typeof params.recordingId === 'string' ? params.recordingId : undefined;
+      if (requestedId && activeScreenRecording && activeScreenRecording.recordingId !== requestedId) {
+        throw new Error(
+          `Recording ID mismatch: active="${activeScreenRecording.recordingId}", got="${requestedId}"`,
+        );
+      }
+      const stopped = await stopActiveScreenRecording('Stopped by agent', false);
+      return stopped ?? { stopped: false };
+    }
+
+    case 'page.recordStatus': {
+      if (!activeScreenRecording) return null;
+      return {
+        recordingId: activeScreenRecording.recordingId,
+        tabId: activeScreenRecording.tabId,
+        url: activeScreenRecording.url,
+        title: activeScreenRecording.title,
+        engine: activeScreenRecording.engine,
+        startedAt: activeScreenRecording.startedAt,
+        durationMs: Math.max(0, Date.now() - activeScreenRecording.startedAt),
+        frameCount: activeScreenRecording.frameCount,
+        maxDurationSec: activeScreenRecording.maxDurationSec,
+        maxFrames: activeScreenRecording.maxFrames,
+      };
+    }
+
     case 'cdp.raw': {
       const runtime = await loadRuntimeState();
       if (runtime.paused) {
@@ -1964,6 +2228,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             sendToBroker({ type: 'event.workflowSaved', workflow });
           }
           activeRecordingSteps = [];
+          sendResponse({ ok: true });
+          return;
+        }
+
+        case 'sp.stopScreenRecording': {
+          await stopActiveScreenRecording('Stopped by user in Chrome Side Panel', true);
           sendResponse({ ok: true });
           return;
         }

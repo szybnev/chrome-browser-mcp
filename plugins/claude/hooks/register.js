@@ -8,6 +8,10 @@ var EN = {
   "status.offline": "Offline",
   "status.paused": "Automation Paused",
   "status.pausedDesc": "All external MCP actions are blocked until you resume.",
+  "status.screenRecording": "Recording Tab #{tabId}",
+  "status.screenRecordingMeta": "{frames} frames \xB7 {seconds}s",
+  "btn.stopScreenRecording": "Stop Recording",
+  "section.recentRecordings": "Recent Screen Recordings",
   "status.idle": "Idle",
   "status.on": "ON",
   "status.off": "OFF",
@@ -197,6 +201,10 @@ var RU = {
   "status.offline": "\u041D\u0435\u0442 \u0441\u0432\u044F\u0437\u0438",
   "status.paused": "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0437\u0430\u0446\u0438\u044F \u043D\u0430 \u043F\u0430\u0443\u0437\u0435",
   "status.pausedDesc": "\u0412\u0441\u0435 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u044F AI-\u0430\u0433\u0435\u043D\u0442\u043E\u0432 \u0437\u0430\u0431\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u0430\u043D\u044B, \u043F\u043E\u043A\u0430 \u0432\u044B \u043D\u0435 \u043D\u0430\u0436\u043C\u0451\u0442\u0435 \xAB\u041F\u0440\u043E\u0434\u043E\u043B\u0436\u0438\u0442\u044C\xBB.",
+  "status.screenRecording": "\u0418\u0434\u0451\u0442 \u0437\u0430\u043F\u0438\u0441\u044C \u0432\u043A\u043B\u0430\u0434\u043A\u0438 #{tabId}",
+  "status.screenRecordingMeta": "{frames} \u043A\u0430\u0434\u0440\u043E\u0432 \xB7 {seconds}\u0441",
+  "btn.stopScreenRecording": "\u041E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0437\u0430\u043F\u0438\u0441\u044C",
+  "section.recentRecordings": "\u041F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0435 \u0437\u0430\u043F\u0438\u0441\u0438 \u044D\u043A\u0440\u0430\u043D\u0430",
   "status.idle": "\u041E\u0436\u0438\u0434\u0430\u043D\u0438\u0435",
   "status.on": "\u0412\u041A\u041B",
   "status.off": "\u0412\u042B\u041A\u041B",
@@ -386,6 +394,10 @@ var ZH_CN = {
   "status.offline": "\u672A\u8FDE\u63A5",
   "status.paused": "\u81EA\u52A8\u5316\u5DF2\u6682\u505C",
   "status.pausedDesc": "\u5728\u60A8\u6062\u590D\u4E4B\u524D\uFF0C\u6240\u6709\u5916\u90E8 MCP \u64CD\u4F5C\u5747\u5DF2\u6682\u505C\u3002",
+  "status.screenRecording": "\u6B63\u5728\u5F55\u5236\u6807\u7B7E\u9875 #{tabId}",
+  "status.screenRecordingMeta": "{frames} \u5E27 \xB7 {seconds}\u79D2",
+  "btn.stopScreenRecording": "\u505C\u6B62\u5F55\u5236",
+  "section.recentRecordings": "\u6700\u8FD1\u5F55\u5C4F\u8BB0\u5F55",
   "status.idle": "\u7A7A\u95F2",
   "status.on": "\u5F00\u542F",
   "status.off": "\u5173\u95ED",
@@ -711,6 +723,9 @@ async function executeDeckTool($, name, args, mode) {
       pairingPin = { pin: data.pin, expiresAt: data.expiresAt };
       notice = data.copied ? `${tr("status.copied")} (${data.pin})` : `PIN: ${data.pin} (valid 2m)`;
     }
+    if (mode === "action" && data.recording?.outputPath) {
+      notice = tr("status.savedTo", { path: data.recording.outputPath });
+    }
     if (mode === "action" && data.updateStatus) {
       const upd = data.updateStatus;
       if (upd.updateAvailable) {
@@ -772,6 +787,10 @@ function register(on) {
       await executeDeckTool($, "deck_set_paused", { paused: arg === "pause" }, "action");
       return { text: arg === "pause" ? "Browser automation paused." : "Browser automation resumed." };
     }
+    if (arg === "stop-record" || arg === "stop-recording") {
+      await executeDeckTool($, "deck_stop_recording", {}, "action");
+      return { text: notice || "Screen recording stopped." };
+    }
     if (arg === "pin") {
       await executeDeckTool($, "deck_create_pin", {}, "action");
       return {
@@ -815,11 +834,14 @@ function register(on) {
     const tabs = activeProfileId && state ? state.tabs[activeProfileId] ?? [] : [];
     const agentCount = tabs.filter((t) => t.inAgentGroup).length;
     const firstApproval = state?.pendingApprovals[0];
+    const activeRec = state?.activeRecording ?? null;
     const children = [
       Text({
         bold: true,
-        color: state?.paused ? "yellow" : state?.profiles.length ? "green" : "gray",
-        children: [state?.paused ? "\u23F8 Chrome" : state?.profiles.length ? "\u25CF Chrome" : "\u25CB Chrome"]
+        color: state?.paused ? "yellow" : activeRec ? "red" : state?.profiles.length ? "green" : "gray",
+        children: [
+          state?.paused ? "\u23F8 Chrome" : activeRec ? `\u25CF REC Tab #${activeRec.tabId}` : state?.profiles.length ? "\u25CF Chrome" : "\u25CB Chrome"
+        ]
       }),
       Text({
         dimColor: true,
@@ -828,6 +850,16 @@ function register(on) {
         ]
       })
     ];
+    if (activeRec) {
+      children.push(
+        Button({
+          key: "band-stop-rec",
+          label: tr("btn.stopScreenRecording"),
+          plain: true,
+          onPress: () => void executeDeckTool($, "deck_stop_recording", {}, "action")
+        })
+      );
+    }
     if (firstApproval) {
       children.push(
         Text({
@@ -1031,6 +1063,38 @@ function register(on) {
       })
     );
     headerChildren.push(Box({ flexDirection: "row", columnGap: 1, children: controlBarChildren }));
+    if (state.activeRecording) {
+      const rec = state.activeRecording;
+      headerChildren.push(
+        Box({
+          borderStyle: "round",
+          paddingX: 1,
+          flexDirection: "row",
+          columnGap: 2,
+          children: [
+            Text({
+              bold: true,
+              color: "red",
+              children: [`\u25CF REC \xB7 ${tr("status.screenRecording", { tabId: rec.tabId })}`]
+            }),
+            Text({
+              dimColor: true,
+              children: [
+                tr("status.screenRecordingMeta", {
+                  frames: rec.frameCount,
+                  seconds: (rec.durationMs / 1e3).toFixed(1)
+                })
+              ]
+            }),
+            Button({
+              key: "pane-stop-rec",
+              label: tr("btn.stopScreenRecording"),
+              onPress: () => void executeDeckTool($, "deck_stop_recording", {}, "action")
+            })
+          ]
+        })
+      );
+    }
     if (state.updateStatus?.updateAvailable && dismissedUpdateVersion !== state.updateStatus.latestVersion) {
       const upd = state.updateStatus;
       headerChildren.push(

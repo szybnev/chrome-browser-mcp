@@ -17,6 +17,10 @@ import {
   type PendingDialog,
   type RecordedWorkflow,
   type RiskLevel,
+  type ScreenRecordingEngine,
+  type ScreenRecordingFormat,
+  type ScreenRecordingResult,
+  type ScreenRecordingStatus,
   type ScreenshotRecord,
   type SecurityPolicy,
   SecurityPolicySchema,
@@ -31,6 +35,7 @@ import {
   savePersistedPolicy,
   savePersistedWorkflows,
 } from './config.js';
+import { ScreenRecorderManager } from './screen-recorder.js';
 import { resolveSecretRef } from './secrets.js';
 import { checkLatestRelease, GITHUB_RELEASES_PAGE_URL } from './update-checker.js';
 
@@ -102,6 +107,30 @@ export interface BrowserHubInterface {
   getConsoleEntries(tabId?: number, level?: string, limit?: number): ConsoleEntry[];
   getNetworkEntries(tabId?: number, onlyFailed?: boolean, limit?: number): NetworkEntry[];
   clearDiagnostics(target: 'console' | 'network' | 'screenshot' | 'all'): Promise<void>;
+  startScreenRecording(options?: {
+    profileId?: string;
+    tabId?: number;
+    format?: ScreenRecordingFormat;
+    outputPath?: string;
+    quality?: number;
+    maxWidth?: number;
+    maxHeight?: number;
+    everyNthFrame?: number;
+    fallbackFps?: number;
+    maxDurationSec?: number;
+    maxFrames?: number;
+  }): Promise<ScreenRecordingStatus>;
+  stopScreenRecording(options?: {
+    recordingId?: string;
+    format?: ScreenRecordingFormat;
+    outputPath?: string;
+    reason?: string;
+  }): Promise<ScreenRecordingResult>;
+  getScreenRecordingStatus(): Promise<{
+    active: ScreenRecordingStatus | null;
+    recent: ScreenRecordingResult[];
+    ffmpegAvailable: boolean;
+  }>;
   listWorkflows(): Promise<RecordedWorkflow[]>;
   deleteWorkflow(workflowId: string): Promise<boolean>;
   getPolicy(): SecurityPolicy;
@@ -125,6 +154,7 @@ export class BrowserBrokerHub implements BrowserHubInterface {
   private pinFactory: (() => { pin: string; expiresAt: number }) | null = null;
   private lastUpdateStatus: UpdateCheckStatus | null = null;
   private updateChecker: (() => Promise<UpdateCheckStatus>) | null = null;
+  private screenRecorder: ScreenRecorderManager;
 
   constructor(
     private readonly dataDir: string,
@@ -133,6 +163,11 @@ export class BrowserBrokerHub implements BrowserHubInterface {
   ) {
     this.policy = loadPersistedPolicy(dataDir);
     this.workflows = loadPersistedWorkflows(dataDir);
+    this.screenRecorder = new ScreenRecorderManager(dataDir);
+  }
+
+  abortActiveRecording(): void {
+    this.screenRecorder.abortActiveSession();
   }
 
   setPinFactory(fn: () => { pin: string; expiresAt: number }): void {
@@ -252,6 +287,12 @@ export class BrowserBrokerHub implements BrowserHubInterface {
         if (this.defaultProfileId === profileId) {
           this.defaultProfileId = this.profiles.keys().next().value ?? null;
         }
+        if (this.screenRecorder.getActiveProfileId() === profileId) {
+          void this.finalizeRecordingFromExtensionEvent(
+            undefined,
+            `Browser profile "${profileId}" disconnected`,
+          );
+        }
         this.pushActivity({
           profileId,
           tool: 'connection',
@@ -367,6 +408,24 @@ export class BrowserBrokerHub implements BrowserHubInterface {
         }
         break;
       }
+
+      case 'event.screencastFrame': {
+        this.screenRecorder.appendFrame({
+          recordingId: msg.recordingId,
+          tabId: msg.tabId,
+          data: msg.data,
+          mimeType: msg.mimeType,
+          timestamp: msg.timestamp,
+          width: msg.width,
+          height: msg.height,
+        });
+        break;
+      }
+
+      case 'event.recordingStopped': {
+        void this.finalizeRecordingFromExtensionEvent(msg.recordingId, msg.reason);
+        break;
+      }
     }
   }
 
@@ -417,6 +476,11 @@ export class BrowserBrokerHub implements BrowserHubInterface {
     this.broadcastEvent('paused.updated', { paused });
     for (const entry of this.profiles.values()) {
       entry.info.paused = paused;
+    }
+    if (paused && this.screenRecorder.getActiveStatus()) {
+      void this.stopScreenRecording({ reason: 'Stopped automatically because automation was paused' }).catch(
+        () => {},
+      );
     }
     this.pushActivity({
       profileId: this.defaultProfileId ?? 'broker',
@@ -761,6 +825,196 @@ export class BrowserBrokerHub implements BrowserHubInterface {
     }
   }
 
+  async startScreenRecording(options?: {
+    profileId?: string;
+    tabId?: number;
+    format?: ScreenRecordingFormat;
+    outputPath?: string;
+    quality?: number;
+    maxWidth?: number;
+    maxHeight?: number;
+    everyNthFrame?: number;
+    fallbackFps?: number;
+    maxDurationSec?: number;
+    maxFrames?: number;
+  }): Promise<ScreenRecordingStatus> {
+    if (this.paused) {
+      throw new Error(
+        'Browser automation is currently PAUSED by the user. Resume in Chrome Side Panel or Browser Control Deck to start recording.',
+      );
+    }
+    const profile = this.resolveProfile(options?.profileId);
+    const recordingId = randomUUID().slice(0, 12);
+    const format: ScreenRecordingFormat = options?.format ?? 'auto';
+    const maxDurationSec = options?.maxDurationSec ?? 60;
+    const maxFrames = options?.maxFrames ?? 600;
+
+    await this.screenRecorder.beginSession({
+      recordingId,
+      profileId: profile.info.profileId,
+      tabId: options?.tabId ?? -1,
+      engine: 'cdp-screencast',
+      format,
+      outputPath: options?.outputPath,
+      maxDurationSec,
+      maxFrames,
+    });
+
+    try {
+      const { data } = await this.callExtension<{
+        recordingId: string;
+        tabId: number;
+        url?: string;
+        title?: string;
+        engine: ScreenRecordingEngine;
+      }>(
+        'page.recordStart',
+        {
+          recordingId,
+          tabId: options?.tabId,
+          quality: options?.quality ?? 75,
+          maxWidth: options?.maxWidth ?? 1280,
+          maxHeight: options?.maxHeight ?? 720,
+          everyNthFrame: options?.everyNthFrame ?? 1,
+          fallbackFps: options?.fallbackFps ?? 2,
+          maxDurationSec,
+          maxFrames,
+        },
+        { profileId: profile.info.profileId, toolLabel: 'browser_record' },
+      );
+
+      const updated = this.screenRecorder.updateSessionMeta(recordingId, {
+        tabId: data.tabId,
+        url: data.url,
+        title: data.title,
+        engine: data.engine,
+      });
+
+      this.pushActivity({
+        profileId: profile.info.profileId,
+        tabId: data.tabId,
+        url: data.url,
+        tool: 'browser_record',
+        summary: `Started screen recording (${data.engine}) on tab ${data.tabId}`,
+        status: 'running',
+        engine: data.engine === 'cdp-screencast' ? 'cdp' : 'broker',
+      });
+
+      return (
+        updated ?? {
+          recordingId,
+          profileId: profile.info.profileId,
+          tabId: data.tabId,
+          url: data.url,
+          title: data.title,
+          engine: data.engine,
+          startedAt: Date.now(),
+          durationMs: 0,
+          frameCount: 0,
+          totalBytes: 0,
+          maxDurationSec,
+          maxFrames,
+          format,
+        }
+      );
+    } catch (err) {
+      this.screenRecorder.abortActiveSession();
+      throw err;
+    }
+  }
+
+  async stopScreenRecording(options?: {
+    recordingId?: string;
+    format?: ScreenRecordingFormat;
+    outputPath?: string;
+    reason?: string;
+  }): Promise<ScreenRecordingResult> {
+    const active = this.screenRecorder.getActiveStatus();
+    if (!active) {
+      throw new Error('No active screen recording session to stop.');
+    }
+    if (options?.recordingId && active.recordingId !== options.recordingId) {
+      throw new Error(
+        `Recording ID mismatch: active recording is "${active.recordingId}", got "${options.recordingId}".`,
+      );
+    }
+
+    // Tell extension to stop capturing frames (always allowed even while paused)
+    if (this.profiles.has(active.profileId)) {
+      await this.callExtension(
+        'page.recordStop',
+        { recordingId: active.recordingId },
+        { profileId: active.profileId, skipPauseCheck: true, timeoutMs: 10_000 },
+      ).catch(() => {});
+    }
+
+    const result = await this.screenRecorder.finalizeSession({
+      recordingId: active.recordingId,
+      reason: options?.reason,
+      formatOverride: options?.format,
+      outputPathOverride: options?.outputPath,
+    });
+
+    this.pushActivity({
+      profileId: result.profileId,
+      tabId: result.tabId,
+      url: result.url,
+      tool: 'browser_record',
+      summary: `Saved ${result.format.toUpperCase()} recording (${result.frameCount} frames, ${(result.durationMs / 1000).toFixed(1)}s) → ${result.outputPath}`,
+      status: 'ok',
+      engine: result.engine === 'cdp-screencast' ? 'cdp' : 'broker',
+      durationMs: result.durationMs,
+    });
+
+    return result;
+  }
+
+  async getScreenRecordingStatus(): Promise<{
+    active: ScreenRecordingStatus | null;
+    recent: ScreenRecordingResult[];
+    ffmpegAvailable: boolean;
+  }> {
+    return {
+      active: this.screenRecorder.getActiveStatus(),
+      recent: this.screenRecorder.getRecentRecordings(),
+      ffmpegAvailable: await this.screenRecorder.isFfmpegAvailable(),
+    };
+  }
+
+  private async finalizeRecordingFromExtensionEvent(
+    recordingId: string | undefined,
+    reason: string,
+  ): Promise<void> {
+    const active = this.screenRecorder.getActiveStatus();
+    if (!active) return;
+    if (recordingId && active.recordingId !== recordingId) return;
+    try {
+      const result = await this.screenRecorder.finalizeSession({
+        recordingId: active.recordingId,
+        reason,
+      });
+      this.pushActivity({
+        profileId: result.profileId,
+        tabId: result.tabId,
+        url: result.url,
+        tool: 'browser_record',
+        summary: `Recording stopped (${reason}): saved ${result.outputPath}`,
+        status: 'ok',
+        engine: result.engine === 'cdp-screencast' ? 'cdp' : 'broker',
+        durationMs: result.durationMs,
+      });
+    } catch (err) {
+      this.pushActivity({
+        profileId: active.profileId,
+        tabId: active.tabId,
+        tool: 'browser_record',
+        summary: `Recording ended (${reason}): ${err instanceof Error ? err.message : String(err)}`,
+        status: 'error',
+        engine: 'broker',
+      });
+    }
+  }
+
   async getDeckState(): Promise<DeckState> {
     const tabsByProfile: Record<string, TabInfo[]> = {};
     const profiles: BrowserProfileInfo[] = [];
@@ -816,6 +1070,8 @@ export class BrowserBrokerHub implements BrowserHubInterface {
         .reverse(),
       workflows: this.workflows,
       latestScreenshot: this.latestScreenshot,
+      activeRecording: this.screenRecorder.getActiveStatus(),
+      recentRecordings: this.screenRecorder.getRecentRecordings(),
       updateStatus: effectiveUpdateStatus,
     };
   }

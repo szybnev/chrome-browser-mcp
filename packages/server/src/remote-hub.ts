@@ -8,6 +8,9 @@ import type {
   PageSnapshot,
   RecordedWorkflow,
   RiskLevel,
+  ScreenRecordingFormat,
+  ScreenRecordingResult,
+  ScreenRecordingStatus,
   ScreenshotRecord,
   SecurityPolicy,
   UpdateCheckStatus,
@@ -141,6 +144,39 @@ export class RemoteBrokerHub implements BrowserHubInterface {
 
   async clearDiagnostics(target: 'console' | 'network' | 'screenshot' | 'all'): Promise<void> {
     await this.post('/internal/clear-diagnostics', { target });
+  }
+
+  async startScreenRecording(options?: {
+    profileId?: string;
+    tabId?: number;
+    format?: ScreenRecordingFormat;
+    outputPath?: string;
+    quality?: number;
+    maxWidth?: number;
+    maxHeight?: number;
+    everyNthFrame?: number;
+    fallbackFps?: number;
+    maxDurationSec?: number;
+    maxFrames?: number;
+  }): Promise<ScreenRecordingStatus> {
+    return this.post('/internal/record-start', options ?? {});
+  }
+
+  async stopScreenRecording(options?: {
+    recordingId?: string;
+    format?: ScreenRecordingFormat;
+    outputPath?: string;
+    reason?: string;
+  }): Promise<ScreenRecordingResult> {
+    return this.post('/internal/record-stop', options ?? {});
+  }
+
+  async getScreenRecordingStatus(): Promise<{
+    active: ScreenRecordingStatus | null;
+    recent: ScreenRecordingResult[];
+    ffmpegAvailable: boolean;
+  }> {
+    return this.post('/internal/record-status');
   }
 
   async requestApprovalIfNeeded(args: {

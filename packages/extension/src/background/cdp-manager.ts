@@ -44,9 +44,26 @@ const NETWORK_PRESETS: Record<
 interface TabCdpSession {
   state: 'attaching' | 'attached' | 'detaching';
   lastUsedAt: number;
+  screencasting: boolean;
   consoleEntries: ConsoleEntry[];
   networkEntries: Map<string, NetworkEntry>;
   pendingDialog: PendingDialog | null;
+}
+
+export interface ScreencastFrameEvent {
+  data: string;
+  timestamp: number;
+  width?: number;
+  height?: number;
+  sessionId: number;
+}
+
+export interface ScreencastStartOptions {
+  format?: 'jpeg' | 'png';
+  quality?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  everyNthFrame?: number;
 }
 
 export interface CdpEventCallbacks {
@@ -54,6 +71,7 @@ export interface CdpEventCallbacks {
   onNetwork: (entry: NetworkEntry) => void;
   onDetachChange: (tabId: number, attached: boolean) => void;
   onDialog?: (tabId: number, dialog: PendingDialog | null) => void;
+  onScreencastFrame?: (tabId: number, frame: ScreencastFrameEvent) => void;
 }
 
 /**
@@ -116,6 +134,7 @@ export class CdpManager {
     const session: TabCdpSession = {
       state: 'attaching',
       lastUsedAt: Date.now(),
+      screencasting: false,
       consoleEntries: existing?.consoleEntries ?? [],
       networkEntries: existing?.networkEntries ?? new Map(),
       pendingDialog: existing?.pendingDialog ?? null,
@@ -163,12 +182,52 @@ export class CdpManager {
     const cutoff = Date.now() - idleTimeoutSec * 1000;
     const toDetach: number[] = [];
     for (const [tabId, session] of this.sessions.entries()) {
-      if (session.state === 'attached' && session.lastUsedAt < cutoff) {
+      if (session.state === 'attached' && !session.screencasting && session.lastUsedAt < cutoff) {
         toDetach.push(tabId);
       }
     }
     for (const tabId of toDetach) {
       await this.detach(tabId);
+    }
+  }
+
+  isScreencasting(tabId: number): boolean {
+    return this.sessions.get(tabId)?.screencasting === true;
+  }
+
+  async startScreencast(tabId: number, options?: ScreencastStartOptions): Promise<boolean> {
+    const ok = await this.ensureAttached(tabId);
+    if (!ok) return false;
+    const session = this.sessions.get(tabId);
+    if (session?.state !== 'attached') return false;
+
+    const format = options?.format ?? 'jpeg';
+    const params: Record<string, unknown> = {
+      format,
+      everyNthFrame: options?.everyNthFrame ?? 1,
+    };
+    if (format === 'jpeg') {
+      params.quality = options?.quality ?? 75;
+    }
+    if (options?.maxWidth) params.maxWidth = options.maxWidth;
+    if (options?.maxHeight) params.maxHeight = options.maxHeight;
+
+    await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', params);
+    session.screencasting = true;
+    session.lastUsedAt = Date.now();
+    return true;
+  }
+
+  async stopScreencast(tabId: number): Promise<void> {
+    const session = this.sessions.get(tabId);
+    if (session) {
+      session.screencasting = false;
+      session.lastUsedAt = Date.now();
+    }
+    try {
+      await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast');
+    } catch {
+      // Tab may already be detached or closed
     }
   }
 
@@ -671,6 +730,38 @@ export class CdpManager {
     if (method === 'Page.javascriptDialogClosed') {
       session.pendingDialog = null;
       this.callbacks.onDialog?.(tabId, null);
+      return;
+    }
+
+    if (method === 'Page.screencastFrame') {
+      const data = typeof params.data === 'string' ? params.data : '';
+      const sessionId = typeof params.sessionId === 'number' ? params.sessionId : 0;
+      const metadata = params.metadata as
+        | { timestamp?: number; deviceWidth?: number; deviceHeight?: number }
+        | undefined;
+      if (sessionId > 0) {
+        void chrome.debugger.sendCommand({ tabId }, 'Page.screencastFrameAck', { sessionId }).catch(() => {});
+      }
+      session.lastUsedAt = Date.now();
+      if (data && session.screencasting) {
+        const tsMs =
+          typeof metadata?.timestamp === 'number' && metadata.timestamp > 1_000_000_000
+            ? Math.round(metadata.timestamp * 1000)
+            : Date.now();
+        this.callbacks.onScreencastFrame?.(tabId, {
+          data,
+          timestamp: tsMs,
+          width:
+            typeof metadata?.deviceWidth === 'number' && metadata.deviceWidth > 0
+              ? Math.round(metadata.deviceWidth)
+              : undefined,
+          height:
+            typeof metadata?.deviceHeight === 'number' && metadata.deviceHeight > 0
+              ? Math.round(metadata.deviceHeight)
+              : undefined,
+          sessionId,
+        });
+      }
       return;
     }
 

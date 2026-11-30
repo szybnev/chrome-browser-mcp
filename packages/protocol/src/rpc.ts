@@ -30,6 +30,9 @@ export const ExtensionRpcMethodSchema = z.enum([
   'page.act',
   'page.dialog',
   'page.emulate',
+  'page.recordStart',
+  'page.recordStop',
+  'page.recordStatus',
   'devtools.console',
   'devtools.network',
   'devtools.networkBody',
@@ -128,6 +131,22 @@ export const ExtensionToBrokerMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('event.dialog'),
     tabId: z.number().int(),
     dialog: PendingDialogSchema.nullable(),
+  }),
+  z.object({
+    type: z.literal('event.screencastFrame'),
+    recordingId: z.string().min(1),
+    tabId: z.number().int(),
+    data: z.string().min(1),
+    mimeType: z.enum(['image/jpeg', 'image/png']).default('image/jpeg'),
+    timestamp: z.number(),
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+  }),
+  z.object({
+    type: z.literal('event.recordingStopped'),
+    recordingId: z.string().min(1),
+    tabId: z.number().int(),
+    reason: z.string(),
   }),
 ]);
 export type ExtensionToBrokerMessage = z.infer<typeof ExtensionToBrokerMessageSchema>;

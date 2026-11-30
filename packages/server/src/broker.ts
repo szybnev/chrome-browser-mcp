@@ -431,6 +431,27 @@ export async function startBrokerDaemon(options?: {
             writeJson(res, 200, { ok: true, data: { cleared: target } });
             return;
           }
+          case '/internal/record-start': {
+            writeJson(res, 200, {
+              ok: true,
+              data: await hub.startScreenRecording(body as never),
+            });
+            return;
+          }
+          case '/internal/record-stop': {
+            writeJson(res, 200, {
+              ok: true,
+              data: await hub.stopScreenRecording(body as never),
+            });
+            return;
+          }
+          case '/internal/record-status': {
+            writeJson(res, 200, {
+              ok: true,
+              data: await hub.getScreenRecordingStatus(),
+            });
+            return;
+          }
           case '/internal/deck-tool': {
             const toolName = typeof body.name === 'string' ? body.name : '';
             if (!isDeckToolName(toolName)) {
@@ -601,6 +622,7 @@ export async function startBrokerDaemon(options?: {
   });
 
   const close = async () => {
+    hub.abortActiveRecording();
     clearInterval(leaseSweeper);
     if (idleExitTimer) clearTimeout(idleExitTimer);
     for (const client of wss.clients) {
