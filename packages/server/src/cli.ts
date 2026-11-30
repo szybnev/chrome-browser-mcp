@@ -7,6 +7,7 @@ import { loadBrokerConfig, loadOrCreateToken, resolveDataDir } from './config.js
 import { SERVER_VERSION } from './hub.js';
 import { createBrowserMcpServer } from './mcp-server.js';
 import { installNativeMessagingHost, runNativeMessagingHost } from './native-host.js';
+import { runPolicyCli } from './policy-cli.js';
 import { RemoteBrokerHub } from './remote-hub.js';
 import { checkLatestRelease } from './update-checker.js';
 
@@ -225,6 +226,16 @@ Usage:
     const dir = resolveDataDir(dataDir);
     const token = loadOrCreateToken(dir, rotate);
     console.log(token);
+    return;
+  }
+
+  if (command === 'policy') {
+    try {
+      await runPolicyCli(process.argv.slice(3), dataDir);
+    } catch (err) {
+      console.error(`[chrome-browser-mcp policy] ${err instanceof Error ? err.message : String(err)}`);
+      process.exitCode = 1;
+    }
     return;
   }
 

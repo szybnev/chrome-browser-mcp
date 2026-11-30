@@ -6,25 +6,27 @@ Thank you for your interest in contributing! This project is a TypeScript + pnpm
 
 ```bash
 pnpm install --frozen-lockfile
+pnpm check
 pnpm typecheck
 pnpm build
 pnpm test
 pnpm security:check
 ```
 
-To test the Chrome Extension locally:
+To test the extension locally:
 
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select `packages/extension/dist`.
-3. Run `node packages/server/dist/cli.js token` and paste the token into the extension's **Pair** tab.
+1. **Chrome / Chromium**: Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `packages/extension/dist`.
+2. **Firefox**: Run `pnpm build:extension:all`, open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on…**, and select `packages/extension/dist-firefox/manifest.json`.
+3. **Safari (macOS)**: Run `pnpm pack:safari` to stage `release/chrome-browser-mcp-safari` (and generate an Xcode wrapper project when Xcode is installed).
+4. Run `node packages/server/dist/cli.js token` (or `pair` for a 6-digit PIN) and pair in the extension's **Pair** tab.
 
 ## Workspace Layout
 
-- `packages/protocol` — Shared Zod v4 schemas, RPC envelope, Prompt-Injection Shield (`shield.ts`), Snapshot Diff engine (`diff.ts`), and version SSOT.
-- `packages/server` — Local Broker Daemon (Streamable HTTP `/mcp`, `stdio` shim, WebSocket Hub `/ws`, 15 model tools + 7 app-only tools).
-- `packages/extension` — Chrome MV3 Extension (Service Worker, Content Script, On-Demand CDP Manager, Control HUD Side Panel).
-- `packages/mcp-app` — Antigravity Browser Control Deck MCP App (`ui://chrome-browser/deck.html`).
-- `plugins/antigravity` — Antigravity plugin manifest and skill.
+- `packages/protocol` — Shared Zod v4 schemas, RPC envelope, Prompt-Injection Shield (`shield.ts`), Snapshot Diff engine (`diff.ts`), Playwright visual-diff exporter (`workflow-tools.ts`), and version SSOT.
+- `packages/server` — Local Broker Daemon (Streamable HTTP `/mcp`, `stdio` shim, WebSocket Hub `/ws`, screen recorder, Ed25519 signed policy bundle manager & CLI).
+- `packages/extension` — Multi-browser MV3 Extension (Chrome, Firefox, Safari) with Service Worker, Content Script, On-Demand CDP Manager, and Control HUD.
+- `packages/mcp-app` — Unified Browser Control Deck MCP App (`ui://chrome-browser/deck.html`).
+- `plugins/{antigravity,codex,openchamber,opencode,claude}` — Desktop harness plugins and Claude `.mcpb` bundle.
 
 ## Versioning & Releases
 

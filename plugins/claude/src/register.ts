@@ -1165,6 +1165,7 @@ export function register(on: ModHookRegistrar): void {
           ],
         });
 
+      const bundle = state.activePolicyBundle;
       bodyChildren.push(
         Box({
           borderStyle: 'round',
@@ -1173,6 +1174,16 @@ export function register(on: ModHookRegistrar): void {
           gap: 1,
           children: [
             Text({ bold: true, children: [tr('tab.security')] }),
+            ...(bundle
+              ? [
+                  Text({
+                    dimColor: true,
+                    children: [
+                      `Signed Policy: ${bundle.teamName} (${bundle.bundleId} v${bundle.bundleVersion}, ${bundle.enforcement}, key=${bundle.keyId})`,
+                    ],
+                  }),
+                ]
+              : []),
             togglePolicy(
               'scope',
               `${tr('setting.scopeMode')}: ${p.scopeMode}`,

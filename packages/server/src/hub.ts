@@ -1,5 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import {
+  type ActivePolicyBundleStatus,
   type ActivityEvent,
   APP_VERSION,
   type ApprovalRequest,
@@ -24,6 +25,7 @@ import {
   type ScreenshotRecord,
   type SecurityPolicy,
   SecurityPolicySchema,
+  type SignedPolicyBundle,
   type TabInfo,
   type UpdateCheckStatus,
 } from '@chrome-browser-mcp/protocol';
@@ -35,6 +37,15 @@ import {
   savePersistedPolicy,
   savePersistedWorkflows,
 } from './config.js';
+import {
+  applyPolicyBundle,
+  buildPolicyBundleStatus,
+  clearActivePolicyBundle,
+  loadActivePolicyBundle,
+  loadTrustedSigners,
+  saveActivePolicyBundle,
+  verifyPolicyBundle,
+} from './policy-bundle.js';
 import { ScreenRecorderManager } from './screen-recorder.js';
 import { resolveSecretRef } from './secrets.js';
 import { checkLatestRelease, GITHUB_RELEASES_PAGE_URL } from './update-checker.js';
@@ -155,6 +166,8 @@ export class BrowserBrokerHub implements BrowserHubInterface {
   private lastUpdateStatus: UpdateCheckStatus | null = null;
   private updateChecker: (() => Promise<UpdateCheckStatus>) | null = null;
   private screenRecorder: ScreenRecorderManager;
+  private activePolicyBundle: SignedPolicyBundle | null = null;
+  private activePolicyBundleStatus: ActivePolicyBundleStatus | null = null;
 
   constructor(
     private readonly dataDir: string,
@@ -164,6 +177,52 @@ export class BrowserBrokerHub implements BrowserHubInterface {
     this.policy = loadPersistedPolicy(dataDir);
     this.workflows = loadPersistedWorkflows(dataDir);
     this.screenRecorder = new ScreenRecorderManager(dataDir);
+    this.loadVerifiedPolicyBundle();
+  }
+
+  private loadVerifiedPolicyBundle(): void {
+    const stored = loadActivePolicyBundle(this.dataDir);
+    if (!stored) return;
+    const signers = loadTrustedSigners(this.dataDir);
+    const verified = verifyPolicyBundle(stored, signers);
+    if (!verified.valid || !verified.bundle) {
+      return;
+    }
+    const applied = applyPolicyBundle(this.policy, verified.bundle);
+    this.activePolicyBundle = verified.bundle;
+    this.activePolicyBundleStatus = buildPolicyBundleStatus(verified.bundle, applied.lockedFields);
+    this.policy = applied.policy;
+  }
+
+  getActivePolicyBundleStatus(): ActivePolicyBundleStatus | null {
+    return this.activePolicyBundleStatus;
+  }
+
+  async importPolicyBundle(rawBundle: unknown): Promise<{
+    policy: SecurityPolicy;
+    status: ActivePolicyBundleStatus;
+  }> {
+    const signers = loadTrustedSigners(this.dataDir);
+    const verified = verifyPolicyBundle(rawBundle, signers, this.activePolicyBundle);
+    if (!verified.valid || !verified.bundle) {
+      throw new Error(verified.error || 'Signed policy bundle verification failed');
+    }
+    const applied = applyPolicyBundle(this.policy, verified.bundle);
+    this.activePolicyBundle = verified.bundle;
+    this.activePolicyBundleStatus = buildPolicyBundleStatus(verified.bundle, applied.lockedFields);
+    this.policy = applied.policy;
+    saveActivePolicyBundle(this.dataDir, verified.bundle);
+    savePersistedPolicy(this.dataDir, this.policy);
+    this.broadcastEvent('policy.updated', this.policy);
+    return { policy: this.policy, status: this.activePolicyBundleStatus };
+  }
+
+  async clearPolicyBundle(): Promise<SecurityPolicy> {
+    this.activePolicyBundle = null;
+    this.activePolicyBundleStatus = null;
+    clearActivePolicyBundle(this.dataDir);
+    this.broadcastEvent('policy.updated', this.policy);
+    return this.policy;
   }
 
   abortActiveRecording(): void {
@@ -493,7 +552,15 @@ export class BrowserBrokerHub implements BrowserHubInterface {
   }
 
   async updatePolicy(patch: Partial<SecurityPolicy>): Promise<SecurityPolicy> {
-    this.policy = SecurityPolicySchema.parse({ ...this.policy, ...patch });
+    const candidate = SecurityPolicySchema.parse({ ...this.policy, ...patch });
+    const applied = applyPolicyBundle(candidate, this.activePolicyBundle);
+    this.policy = applied.policy;
+    if (this.activePolicyBundle && this.activePolicyBundleStatus) {
+      this.activePolicyBundleStatus = {
+        ...this.activePolicyBundleStatus,
+        lockedFields: applied.lockedFields,
+      };
+    }
     savePersistedPolicy(this.dataDir, this.policy);
     this.broadcastEvent('policy.updated', this.policy);
     return this.policy;
@@ -1073,6 +1140,7 @@ export class BrowserBrokerHub implements BrowserHubInterface {
       activeRecording: this.screenRecorder.getActiveStatus(),
       recentRecordings: this.screenRecorder.getRecentRecordings(),
       updateStatus: effectiveUpdateStatus,
+      activePolicyBundle: this.activePolicyBundleStatus,
     };
   }
 

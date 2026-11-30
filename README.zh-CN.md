@@ -253,6 +253,7 @@ node packages/server/dist/cli.js daemon
 | `browser_snapshot`                            | 跨主框架、跨域 `iframe`（`f<id>:e1`）与 Shadow DOM 的精简无障碍/DOM 快照，支持增量 **diff** 与 **Prompt-Injection Shield**                                                      |
 | `browser_read`                                | 过滤隐藏 DOM，提取干净可读的 Markdown、结构化 HTML 表格（`tables_csv` / `tables_json`）或 PDF 文本，支持分页                                                                    |
 | `browser_screenshot`                          | 捕获压缩 WebP/JPEG/PNG 截图，可选叠加 **Set-of-Mark** 元素编号与 `maxWidth` 缩放                                                                                                |
+| `browser_record`                              | 通过 CDP `Page.startScreencast`（DevTools 打开时自动回退至 `captureVisibleTab`）自主录屏，输出本地 MP4 / WebM / GIF（`ffmpeg`）或零依赖交互式 HTML5 回放器                        |
 | `browser_act`                                 | 单次调用执行单个或**批量操作**（`click`/`fill`/`type`/`press`/`select`/`check`/`scroll`/`hover`/`drag`/`upload`/`wait`），支持 **Zero-Secret `secretRef`** 与可选页面可视化光标 |
 | `browser_dialog`                              | 非阻塞查看、批准或取消原生 JS `alert` / `confirm` / `prompt` / `beforeunload` 弹窗                                                                                              |
 | `browser_downloads`                           | 列出最近下载或等待下载完成（需按需授予可选 `downloads` 权限）                                                                                                                   |
@@ -262,8 +263,15 @@ node packages/server/dist/cli.js daemon
 | `browser_eval`                                | 通过 CDP 在页面上下文执行 JavaScript（新域名与只读域名默认触发人工审批）                                                                                                        |
 | `browser_audit` / `browser_audit_export`      | 执行 a11y/CWV/存储审计，并导出自包含 **JSON / HTML 会话回放**审计报告                                                                                                           |
 | `browser_webmcp_list` / `browser_webmcp_call` | 发现并调用页面暴露的客户端 WebMCP 工具（`navigator.modelContext`）                                                                                                              |
-| `browser_workflows`                           | 列出、查看、使用 `{{variables}}` 动态回放或导出为 **Playwright `.spec.ts`** 测试脚本                                                                                            |
+| `browser_workflows`                           | 列出、查看、使用 `{{variables}}` 动态回放或导出带多步骤视觉差异断言（`toHaveScreenshot`）的 **Playwright `.spec.ts`** 测试脚本                                                    |
 | `browser_deck`                                | 打开或刷新交互式 **Browser Control Deck** MCP App（支持 EN / RU / 中文与深浅主题）                                                                                              |
+
+---
+
+## 多浏览器支持（Chrome / Firefox / Safari）与签名安全策略包（Ed25519）
+
+- **Firefox & Safari WebExtension**：通过 `pnpm build:extension:all`、`pnpm pack:firefox` 与 `pnpm pack:safari` 从同一代码库生成 Chrome MV3、Firefox MV3（`sidebar_action`）与 Safari WebExtension 产物，并在无 `chrome.debugger` 环境下自动回退至 Content Script + `captureVisibleTab`。
+- **团队签名安全策略包（Ed25519）**：支持使用内置 `node:crypto` Ed25519 签名与验证本地策略包（`cli.js policy keygen | sign | trust-key | verify | import`），提供 `defaults` / `merge-strict` / `locked` 三种执行模式及防回滚保护。
 
 ---
 
@@ -313,7 +321,18 @@ pnpm test                           # 运行 Vitest 单元测试、Broker/MCP �
 pnpm install:local --all --dry-run  # 预览 Antigravity、Codex、OpenCode、OpenChamber 与 Claude 的本地安装配置
 pnpm pack:mcpb                      # 在 release/ 目录打包 Claude Desktop Chat 标签页 .mcpb 扩展包
 pnpm pack:cws                       # 在 release/ 目录打包干净的 Chrome Web Store ZIP 安装包
+pnpm build:extension:all            # 构建 Chrome、Firefox 与 Safari WebExtension 产物
+pnpm pack:firefox                   # 打包 Firefox WebExtension ZIP（release/）
+pnpm pack:safari                    # 打包 Safari WebExtension（macOS 上可选生成 Xcode 工程）
 ```
+
+## Roadmap
+
+- ✅ Firefox 与 Safari WebExtension 兼容 _(已在 v3.0.0 发布)_
+- ✅ 导出 Playwright 测试的多步骤视觉差异断言（`toHaveScreenshot`） _(已在 v3.0.0 发布)_
+- ✅ 团队可共享的 Ed25519 签名安全策略包 _(已在 v3.0.0 发布)_
+- Mozilla Add-ons (AMO) 与 Safari App Store 自动化发布流水线
+- Control Deck 多标签并行回放与视觉基线对比视图
 
 ## 开源协议
 

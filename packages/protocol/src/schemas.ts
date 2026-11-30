@@ -9,6 +9,17 @@ export const PROTOCOL_VERSION = '1.0.0';
 // Profiles & Tabs
 // ---------------------------------------------------------------------------
 
+export const BrowserCapabilitiesSchema = z.object({
+  browser: z.enum(['chrome', 'firefox', 'safari']).default('chrome'),
+  debugger: z.boolean().default(true),
+  tabGroups: z.boolean().default(true),
+  sidePanel: z.boolean().default(true),
+  sidebarAction: z.boolean().default(false),
+  downloads: z.boolean().default(true),
+  nativeMessaging: z.boolean().default(true),
+});
+export type BrowserCapabilities = z.infer<typeof BrowserCapabilitiesSchema>;
+
 export const BrowserProfileInfoSchema = z.object({
   profileId: z.string().min(1),
   browserName: z.string().default('Chrome'),
@@ -20,6 +31,7 @@ export const BrowserProfileInfoSchema = z.object({
   allowAllTabs: z.boolean().default(false),
   paused: z.boolean().default(false),
   tabCount: z.number().int().nonnegative().default(0),
+  capabilities: BrowserCapabilitiesSchema.optional(),
 });
 export type BrowserProfileInfo = z.infer<typeof BrowserProfileInfoSchema>;
 
@@ -366,12 +378,35 @@ export const WorkflowParameterSchema = z.object({
 });
 export type WorkflowParameter = z.infer<typeof WorkflowParameterSchema>;
 
+export const VisualAssertionConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  name: z.string().min(1).max(120).optional(),
+  scope: z.enum(['viewport', 'fullPage', 'element']).default('viewport'),
+  maxDiffPixelRatio: z.number().min(0).max(1).default(0.01),
+  maxDiffPixels: z.number().int().nonnegative().optional(),
+  threshold: z.number().min(0).max(1).default(0.2),
+  animations: z.enum(['disabled', 'allow']).default('disabled'),
+  maskSelectors: z.array(z.string().min(1)).max(20).optional(),
+  baselineDataUrl: z.string().optional(),
+});
+export type VisualAssertionConfig = z.infer<typeof VisualAssertionConfigSchema>;
+
+export const PlaywrightExportOptionsSchema = z.object({
+  visualDiffMode: z.enum(['marked', 'every-step', 'none']).default('marked'),
+  defaultMaxDiffPixelRatio: z.number().min(0).max(1).default(0.01),
+  defaultMaskSelectors: z.array(z.string().min(1)).max(20).optional(),
+  fullPage: z.boolean().default(false),
+  animations: z.enum(['disabled', 'allow']).default('disabled'),
+});
+export type PlaywrightExportOptions = z.infer<typeof PlaywrightExportOptionsSchema>;
+
 export const RecordedStepSchema = z.object({
   timestamp: z.number(),
   url: z.string(),
   description: z.string(),
   step: ActionStepSchema,
   maskedSensitiveValue: z.boolean().default(false),
+  visualAssertion: VisualAssertionConfigSchema.optional(),
 });
 export type RecordedStep = z.infer<typeof RecordedStepSchema>;
 
@@ -435,6 +470,56 @@ export const SecurityPolicySchema = z.object({
   uiLocale: z.enum(['en', 'ru', 'zh-CN']).default('en'),
 });
 export type SecurityPolicy = z.infer<typeof SecurityPolicySchema>;
+
+export const PolicyEnforcementModeSchema = z.enum(['defaults', 'merge-strict', 'locked']);
+export type PolicyEnforcementMode = z.infer<typeof PolicyEnforcementModeSchema>;
+
+export const PolicyBundlePayloadSchema = z.object({
+  schemaVersion: z.literal(1).default(1),
+  bundleId: z
+    .string()
+    .min(1)
+    .max(120)
+    .regex(/^[a-zA-Z0-9._-]+$/, 'bundleId must contain only alphanumeric, dot, dash, or underscore'),
+  bundleVersion: z.number().int().positive(),
+  teamName: z.string().min(1).max(120),
+  description: z.string().max(500).optional(),
+  issuedAt: z.string().min(1),
+  expiresAt: z.string().min(1).optional(),
+  enforcement: PolicyEnforcementModeSchema.default('merge-strict'),
+  policy: SecurityPolicySchema.partial(),
+});
+export type PolicyBundlePayload = z.infer<typeof PolicyBundlePayloadSchema>;
+
+export const SignedPolicyBundleSchema = z.object({
+  payload: PolicyBundlePayloadSchema,
+  signature: z.object({
+    algorithm: z.literal('ed25519'),
+    keyId: z.string().min(8).max(64),
+    sigBase64: z.string().min(16),
+  }),
+});
+export type SignedPolicyBundle = z.infer<typeof SignedPolicyBundleSchema>;
+
+export const TrustedSignerSchema = z.object({
+  keyId: z.string().min(8).max(64),
+  label: z.string().min(1).max(120),
+  publicKeyPem: z.string().min(32),
+  addedAt: z.number(),
+});
+export type TrustedSigner = z.infer<typeof TrustedSignerSchema>;
+
+export const ActivePolicyBundleStatusSchema = z.object({
+  bundleId: z.string(),
+  bundleVersion: z.number().int().positive(),
+  teamName: z.string(),
+  enforcement: PolicyEnforcementModeSchema,
+  keyId: z.string(),
+  verifiedAt: z.number(),
+  expiresAt: z.string().optional(),
+  lockedFields: z.array(z.string()),
+});
+export type ActivePolicyBundleStatus = z.infer<typeof ActivePolicyBundleStatusSchema>;
 
 export const RiskLevelSchema = z.enum(['medium', 'high', 'critical']);
 export type RiskLevel = z.infer<typeof RiskLevelSchema>;
@@ -558,5 +643,6 @@ export const DeckStateSchema = z.object({
   activeRecording: ScreenRecordingStatusSchema.nullable().optional(),
   recentRecordings: z.array(ScreenRecordingResultSchema).optional(),
   updateStatus: UpdateCheckStatusSchema.nullable().optional(),
+  activePolicyBundle: ActivePolicyBundleStatusSchema.nullable().optional(),
 });
 export type DeckState = z.infer<typeof DeckStateSchema>;

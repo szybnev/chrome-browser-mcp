@@ -4,6 +4,24 @@ All notable changes to **Chrome Browser MCP** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-11-30
+
+### Added
+
+- **Firefox & Safari WebExtension Parity**:
+  - Added browser capability adapter (`packages/extension/src/shared/browser-compat.ts`) with runtime detection (`Chrome`, `Firefox`, `Safari`), unified Control HUD opener (`sidePanel` / Firefox `sidebar_action` / Safari popup HUD), virtual AI Agent tab scope fallback when `tabGroups` is unavailable, and graceful `UNSUPPORTED_ON_BROWSER` degradation in `CdpManager` when `chrome.debugger` is absent.
+  - Added target-aware manifest generator (`packages/extension/scripts/generate-manifest.mjs`) and multi-target build/packaging scripts (`pnpm build:extension:all`, `pnpm pack:firefox`, `pnpm pack:safari`) while keeping Chrome MV3 `manifest.json` permissions unchanged.
+- **Multi-Step Visual Diff Assertions for Exported Playwright Tests**:
+  - Added `VisualAssertionConfigSchema` and `PlaywrightExportOptionsSchema` to `@chrome-browser-mcp/protocol`, plus `exportWorkflowPlaywrightBundle(...)` and `toHaveScreenshot(...)` generation with safe snapshot slugging, `animations`, `fullPage`, `maxDiffPixelRatio`, `maxDiffPixels`, `threshold`, and `mask` selectors.
+  - Added `visualDiffMode` / `maxDiffPixelRatio` / `maskSelectors` / `fullPage` options to `browser_workflows(action="export_playwright")`, plus a **Visual Checkpoint** button and Visual Diff mode selector in Chrome Side Panel.
+- **Team-Shareable Signed Security Policy Bundles (Ed25519)**:
+  - Added zero-dependency Ed25519 signing, canonical JSON serialization, local trusted-signer verification (`trusted-signers.json`), expiration (`expiresAt`), and monotonic `bundleVersion` anti-rollback checks (`packages/server/src/policy-bundle.ts`).
+  - Added `defaults`, `merge-strict`, and `locked` enforcement in `BrowserBrokerHub.updatePolicy()`, CLI subcommands (`policy keygen | trust-key | sign | verify | import | status | clear`), and active signed policy badges in Browser Control Deck and Claude Code Mod.
+
+### Changed
+
+- Synchronized `README.md`, `README.ru.md`, and `README.zh-CN.md` (including `browser_record`, multi-browser parity, signed policy bundles, and updated Roadmap), plus updated `SECURITY.md`, `PRIVACY.md`, `CONTRIBUTING.md`, and `CHROMEWEBSTORE.md`.
+
 ## [2.4.1] - 2026-11-30
 
 ### Added

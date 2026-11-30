@@ -1503,6 +1503,7 @@ function register(on) {
           })
         ]
       });
+      const bundle = state.activePolicyBundle;
       bodyChildren.push(
         Box({
           borderStyle: "round",
@@ -1511,6 +1512,14 @@ function register(on) {
           gap: 1,
           children: [
             Text({ bold: true, children: [tr("tab.security")] }),
+            ...bundle ? [
+              Text({
+                dimColor: true,
+                children: [
+                  `Signed Policy: ${bundle.teamName} (${bundle.bundleId} v${bundle.bundleVersion}, ${bundle.enforcement}, key=${bundle.keyId})`
+                ]
+              })
+            ] : [],
             togglePolicy(
               "scope",
               `${tr("setting.scopeMode")}: ${p.scopeMode}`,

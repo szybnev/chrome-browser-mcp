@@ -263,8 +263,50 @@ Connect any Streamable HTTP MCP client to `http://127.0.0.1:43179/mcp`.
 | `browser_eval`                                | Evaluate JavaScript in page context via CDP (approval-gated on new origins & read-only domains)                                                                                                                                                       |
 | `browser_audit` / `browser_audit_export`      | Quick a11y/CWV/storage audit and self-contained **JSON / HTML Session Replay** audit export                                                                                                                                                           |
 | `browser_webmcp_list` / `browser_webmcp_call` | Discover and invoke native client-side WebMCP tools (`navigator.modelContext`)                                                                                                                                                                        |
-| `browser_workflows`                           | List, inspect, replay with `{{variables}}`, or export recorded flows to **Playwright `.spec.ts`**                                                                                                                                                     |
+| `browser_workflows`                           | List, inspect, replay with `{{variables}}`, or export recorded flows to **Playwright `.spec.ts`** with optional multi-step `toHaveScreenshot(...)` **visual diff assertions**                                                                           |
 | `browser_deck`                                | Open or refresh the **Browser Control Deck** interactive MCP App (EN / RU / 中文, Dark / Light)                                                                                                                                                       |
+
+---
+
+## Multi-Browser Parity (Chrome, Firefox & Safari)
+
+The MV3 extension in `packages/extension` builds for **Chrome/Chromium** (`dist/`), **Firefox MV3** (`dist-firefox/`), and **Safari WebExtension** (`dist-safari/`) from a single codebase:
+
+| Capability | Chrome / Arc / Brave / Edge | Firefox (128+) | Safari (17+ macOS) |
+| :-- | :--: | :--: | :--: |
+| Content Script (`browser_snapshot`, `browser_read`, `browser_act`, `browser_workflows`, `browser_webmcp_*`) | ✅ Full | ✅ Full | ✅ Full |
+| Control HUD UI | ✅ Native Side Panel | ✅ Native `sidebar_action` | ✅ Popup / Detachable HUD |
+| AI Agent Tab Isolation | ✅ Native `tabGroups` | ✅ Native / Virtual Agent Scope | ✅ Virtual Agent Scope |
+| Screenshots & Screen Recording | ✅ CDP + `captureVisibleTab` | ✅ `captureVisibleTab` | ✅ `captureVisibleTab` |
+| On-Demand `chrome.debugger` CDP (`browser_emulate`, response bodies, CDP dialogs) | ✅ Full | ⚠️ Unavailable in WebExtension API (graceful fallback) | ⚠️ Unavailable in WebExtension API (graceful fallback) |
+
+```bash
+pnpm build:extension:all   # Build dist/ (Chrome), dist-firefox/ (Firefox), and dist-safari/ (Safari)
+pnpm pack:firefox          # Package release/chrome-browser-mcp-firefox.zip (load via about:debugging or AMO)
+pnpm pack:safari           # Stage release/chrome-browser-mcp-safari/ (+ Xcode project on macOS with Xcode)
+```
+
+---
+
+## Team-Shareable Signed Security Policy Bundles (Ed25519)
+
+Teams can distribute cryptographically signed, tamper-proof security policies (`*.cbmcp-policy.json`) using Node's built-in **Ed25519** (`node:crypto`, zero external servers):
+
+```bash
+# 1. Security lead generates an Ed25519 keypair and signs a policy bundle
+node packages/server/dist/cli.js policy keygen
+node packages/server/dist/cli.js policy sign \
+  --in=team-policy.json --key=~/.chrome-browser-mcp/policy-keys/team-<keyId>.private.pem \
+  --team="Acme SecOps" --id=acme-corp --bundle-version=1 --enforcement=merge-strict \
+  --out=acme.cbmcp-policy.json
+
+# 2. Team members trust the public key and import the signed bundle locally
+node packages/server/dist/cli.js policy trust-key --pub=team-<keyId>.public.pem --label="Acme SecOps"
+node packages/server/dist/cli.js policy verify acme.cbmcp-policy.json
+node packages/server/dist/cli.js policy import acme.cbmcp-policy.json
+```
+
+Enforcement modes: `defaults` (initial defaults), `merge-strict` (unions team `blockedDomains`/`readOnlyDomains` and prevents weakening approval/shield/scope rules), and `locked` (immutable team policy). Includes canonical JSON signing, `expiresAt` expiration checks, and monotonic `bundleVersion` anti-rollback protection.
 
 ---
 
@@ -314,15 +356,20 @@ pnpm test                       # Run Vitest unit + live Broker/MCP + desktop pl
 pnpm install:local --all --dry-run  # Preview local setup for Antigravity, Codex, OpenCode, OpenChamber & Claude
 pnpm pack:mcpb                  # Package Claude Desktop Chat-tab .mcpb bundle in release/
 pnpm pack:cws                   # Package clean Chrome Web Store ZIP in release/
+pnpm build:extension:all        # Build Chrome, Firefox, and Safari WebExtension bundles
+pnpm pack:firefox               # Package Firefox WebExtension ZIP in release/
+pnpm pack:safari                # Stage Safari WebExtension (+ optional Xcode project on macOS)
 ```
 
 ---
 
 ## Roadmap
 
-- Firefox & Safari WebExtension parity
-- Multi-step visual diff assertions for exported Playwright tests
-- Team-shareable signed security policy bundles
+- ✅ Firefox & Safari WebExtension parity _(shipped in v3.0.0)_
+- ✅ Multi-step visual diff assertions for exported Playwright tests _(shipped in v3.0.0)_
+- ✅ Team-shareable signed security policy bundles _(shipped in v3.0.0)_
+- Mozilla Add-ons (AMO) & Safari App Store automated release workflows
+- Multi-tab parallel workflow replay & visual baseline diff viewer in Control Deck
 
 ## License
 

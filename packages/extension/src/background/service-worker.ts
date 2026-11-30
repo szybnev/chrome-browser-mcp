@@ -24,6 +24,13 @@ import {
   type WebMcpToolInfo,
 } from '@chrome-browser-mcp/protocol';
 import {
+  configureActionClickBehavior,
+  detectBrowserCapabilities,
+  detectBrowserDisplayName,
+  isTabGroupsSupported,
+  openControlHud,
+} from '../shared/browser-compat.js';
+import {
   loadRuntimeState,
   loadSettings,
   loadWorkflows,
@@ -49,6 +56,7 @@ let tabSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let lastTabsFingerprint = '';
 const injectedTabs = new Set<number>();
 const sidePanelPorts = new Set<chrome.runtime.Port>();
+const virtualAgentTabIds = new Set<number>();
 let activeRecordingSteps: RecordedStep[] = [];
 let activeRecordingStartUrl = '';
 
@@ -202,11 +210,7 @@ function initializeExtension(): Promise<void> {
   if (initPromise) return initPromise;
   initPromise = (async () => {
     try {
-      try {
-        await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
-      } catch {
-        // Fallback handled by chrome.action.onClicked
-      }
+      await configureActionClickBehavior();
 
       await ensureContextMenus();
 
@@ -235,18 +239,13 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.action.onClicked.addListener(async (tab) => {
-  if (tab.windowId !== undefined) {
-    await chrome.sidePanel.open({ windowId: tab.windowId });
-  }
+  await openControlHud(tab.windowId);
 });
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== CONTEXT_MENU_TOGGLE_TAB || !tab?.id) return;
   const groupIds = await getAgentGroupIds();
-  const inGroup =
-    tab.groupId !== undefined &&
-    tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE &&
-    groupIds.has(tab.groupId);
+  const inGroup = isTabInAgentScope(tab, groupIds);
   if (inGroup) {
     await detachTabFromAgentGroup(tab.id);
     await sendToastToTab(tab.id, 'Detached from AI Agent group');
@@ -324,9 +323,14 @@ chrome.tabs.onActivated.addListener(() => scheduleTabSync());
 chrome.tabs.onAttached.addListener(() => scheduleTabSync());
 chrome.tabs.onDetached.addListener(() => scheduleTabSync());
 chrome.tabs.onMoved.addListener(() => scheduleTabSync());
-chrome.tabGroups.onCreated.addListener(() => scheduleTabSync());
-chrome.tabGroups.onUpdated.addListener(() => scheduleTabSync());
-chrome.tabGroups.onRemoved.addListener(() => scheduleTabSync());
+chrome.tabs.onRemoved.addListener((tabId) => {
+  virtualAgentTabIds.delete(tabId);
+});
+if (isTabGroupsSupported()) {
+  chrome.tabGroups.onCreated.addListener(() => scheduleTabSync());
+  chrome.tabGroups.onUpdated.addListener(() => scheduleTabSync());
+  chrome.tabGroups.onRemoved.addListener(() => scheduleTabSync());
+}
 
 // ---------------------------------------------------------------------------
 // Badge & Visual Feedback
@@ -429,7 +433,8 @@ async function tryConnectNativeHost(): Promise<boolean> {
       token: settings.token.trim(),
       profile: {
         profileId: settings.profileId,
-        browserName: settings.browserName,
+        browserName: settings.browserName || detectBrowserDisplayName(),
+        capabilities: detectBrowserCapabilities(),
         label: settings.profileLabel,
         extensionVersion: EXTENSION_VERSION,
         connectedAt: Date.now(),
@@ -516,7 +521,8 @@ async function connectBrokerOnce(): Promise<void> {
         token: latestSettings.token.trim(),
         profile: {
           profileId: latestSettings.profileId,
-          browserName: latestSettings.browserName,
+          browserName: latestSettings.browserName || detectBrowserDisplayName(),
+          capabilities: detectBrowserCapabilities(),
           label: latestSettings.profileLabel,
           extensionVersion: EXTENSION_VERSION,
           connectedAt: Date.now(),
@@ -656,8 +662,22 @@ async function handleBrokerMessage(
 // Agent Tab Group & Content Script Injection Helpers
 // ---------------------------------------------------------------------------
 
+function isTabInAgentScope(tab: chrome.tabs.Tab, groupIds: Set<number>): boolean {
+  if (!isTabGroupsSupported()) {
+    return typeof tab.id === 'number' && virtualAgentTabIds.has(tab.id);
+  }
+  return (
+    tab.groupId !== undefined &&
+    tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE &&
+    groupIds.has(tab.groupId)
+  );
+}
+
 async function getAgentGroupIds(): Promise<Set<number>> {
   const ids = new Set<number>();
+  if (!isTabGroupsSupported()) {
+    return ids;
+  }
   try {
     const namedGroups = await chrome.tabGroups.query({ title: AGENT_GROUP_TITLE });
     for (const g of namedGroups) {
@@ -688,6 +708,7 @@ async function getAgentGroupIds(): Promise<Set<number>> {
 }
 
 async function getValidAgentGroupId(windowId?: number): Promise<number | null> {
+  if (!isTabGroupsSupported()) return null;
   try {
     const query: chrome.tabGroups.QueryInfo = { title: AGENT_GROUP_TITLE };
     if (windowId !== undefined) query.windowId = windowId;
@@ -704,6 +725,10 @@ async function getValidAgentGroupId(windowId?: number): Promise<number | null> {
 }
 
 async function attachTabToAgentGroup(tabId: number): Promise<number> {
+  if (!isTabGroupsSupported()) {
+    virtualAgentTabIds.add(tabId);
+    return -1;
+  }
   const tab = await chrome.tabs.get(tabId);
   const existingGroupId = await getValidAgentGroupId(tab.windowId);
   let groupId: number;
@@ -722,10 +747,13 @@ async function attachTabToAgentGroup(tabId: number): Promise<number> {
 }
 
 async function detachTabFromAgentGroup(tabId: number): Promise<void> {
-  try {
-    await chrome.tabs.ungroup([tabId]);
-  } catch {
-    // ignore
+  virtualAgentTabIds.delete(tabId);
+  if (isTabGroupsSupported()) {
+    try {
+      await chrome.tabs.ungroup([tabId]);
+    } catch {
+      // ignore
+    }
   }
   await cdp.detach(tabId);
 }
@@ -744,7 +772,7 @@ async function listScopedTabs(includeUnattached = false): Promise<TabInfo[]> {
       url: (t.url ?? '').slice(0, 512),
       title: (t.title ?? '').slice(0, 180),
       active: Boolean(t.active),
-      inAgentGroup: t.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE && groupIds.has(t.groupId),
+      inAgentGroup: isTabInAgentScope(t, groupIds),
       cdpAttached: cdp.isAttached(t.id),
       status: t.status === 'loading' ? 'loading' : 'complete',
     }));
@@ -801,10 +829,7 @@ async function resolveAccessibleTab(explicitTabId?: number): Promise<chrome.tabs
     );
   }
 
-  const isInGroup =
-    tab.groupId !== undefined &&
-    tab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE &&
-    groupIds.has(tab.groupId);
+  const isInGroup = isTabInAgentScope(tab, groupIds);
   if (!allowAll && !isInGroup) {
     throw new Error(
       `Tab ${tab.id} is outside the AI Agent tab group. Attach it in Chrome Side Panel or enable "All tabs" scope.`,
@@ -1183,10 +1208,7 @@ async function dispatchRpc(method: ExtensionRpcMethod, params: Record<string, un
       if (tabId === undefined) throw new Error('tabId required');
       const targetTab = await chrome.tabs.get(tabId);
       const groupIds = await getAgentGroupIds();
-      const inAgentGroup =
-        targetTab.groupId !== undefined &&
-        targetTab.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE &&
-        groupIds.has(targetTab.groupId);
+      const inAgentGroup = isTabInAgentScope(targetTab, groupIds);
       if (!inAgentGroup) {
         throw new Error(`Tab ${tabId} is not in the AI Agent tab group`);
       }
@@ -2204,6 +2226,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           activeRecordingStartUrl = url;
           await saveRuntimeState({ recordingTabId: active.id });
           sendResponse({ ok: true, tabId: active.id });
+          return;
+        }
+
+        case 'sp.toggleRecordingVisualCheckpoint': {
+          const stepIndex =
+            typeof msg.stepIndex === 'number' ? msg.stepIndex : activeRecordingSteps.length - 1;
+          const target = activeRecordingSteps[stepIndex];
+          if (!target) {
+            sendResponse({ ok: false, error: 'No recorded step to mark for visual diff' });
+            return;
+          }
+          if (target.visualAssertion?.enabled) {
+            target.visualAssertion = undefined;
+          } else {
+            target.visualAssertion = {
+              enabled: true,
+              scope: msg.scope === 'fullPage' || msg.scope === 'element' ? msg.scope : 'viewport',
+              maxDiffPixelRatio: 0.01,
+              threshold: 0.2,
+              animations: 'disabled',
+            };
+          }
+          await notifySidePanel();
+          sendResponse({ ok: true, enabled: Boolean(target.visualAssertion?.enabled) });
           return;
         }
 

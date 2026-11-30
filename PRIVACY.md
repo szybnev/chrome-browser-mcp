@@ -1,6 +1,6 @@
 # Privacy Policy — Chrome Browser MCP
 
-Last Updated: 2026-11-23
+Last Updated: 2026-11-30
 
 Chrome Browser MCP is a **100% local-first** browser extension and companion MCP server.
 
@@ -24,7 +24,7 @@ Chrome Browser MCP is a **100% local-first** browser extension and companion MCP
 
 ## 4. Local Storage
 
-- Extension settings, pairing token, domain rules, and recorded workflows are stored locally on your device using `chrome.storage.local` and `chrome.storage.session`. You can clear them at any time by resetting or removing the extension.
+- Extension settings, pairing token, domain rules, recorded workflows (including optional Playwright visual diff baselines), and signed team security policy bundles are stored locally on your device using browser extension storage (`storage.local` / `storage.session` across Chrome, Firefox, and Safari) and `~/.chrome-browser-mcp` (`0o600`). Ed25519 policy signature verification runs 100% offline with zero network calls. You can clear all stored state at any time by resetting or removing the extension.
 
 ## 5. Contact
 

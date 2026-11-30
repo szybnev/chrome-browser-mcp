@@ -253,6 +253,7 @@ node packages/server/dist/cli.js daemon
 | `browser_snapshot`                            | Компактный a11y/DOM-снапшот по основному фрейму, cross-origin `iframe` (`f<id>:e1`) и Shadow DOM, режим **diff** и **Prompt-Injection Shield**                                                                                    |
 | `browser_read`                                | Извлечение чистого Markdown, структурированных HTML-таблиц (`tables_csv` / `tables_json`) или текста PDF с пагинацией и фильтрацией скрытого DOM                                                                                  |
 | `browser_screenshot`                          | Сжатый WebP/JPEG/PNG скриншот с опциональной разметкой **Set-of-Mark** и параметром `maxWidth`                                                                                                                                    |
+| `browser_record`                              | Автономная запись экрана вкладки через CDP `Page.startScreencast` (с fallback на `captureVisibleTab` при открытом DevTools), сохранение в MP4 / WebM / GIF (`ffmpeg`) или автономный HTML5-плеер                                  |
 | `browser_act`                                 | Выполнение одного действия или **batch-цепочки** (`click`, `fill`, `type`, `press`, `select`, `check`, `scroll`, `hover`, `drag`, `upload`, `wait`) с **Zero-Secret `secretRef`**, опциональным визуальным курсором и авто-диффом |
 | `browser_dialog`                              | Проверка, подтверждение или отклонение нативных JS-диалогов `alert` / `confirm` / `prompt` / `beforeunload` без зависания вкладки                                                                                                 |
 | `browser_downloads`                           | Список последних загрузок или ожидание завершения скачивания (опциональное право `downloads`)                                                                                                                                     |
@@ -262,8 +263,37 @@ node packages/server/dist/cli.js daemon
 | `browser_eval`                                | Выполнение JS в контексте страницы через CDP (с подтверждением на новых и Read-Only доменах)                                                                                                                                      |
 | `browser_audit` / `browser_audit_export`      | Аудит a11y/CWV/storage и экспорт самодостаточного **JSON / HTML Session Replay** отчёта                                                                                                                                           |
 | `browser_webmcp_list` / `browser_webmcp_call` | Обнаружение и вызов клиентских WebMCP-инструментов (`navigator.modelContext`)                                                                                                                                                     |
-| `browser_workflows`                           | Просмотр, параметризованный запуск (`{{variables}}`) и экспорт записанных сценариев в **Playwright `.spec.ts`**                                                                                                                   |
+| `browser_workflows`                           | Просмотр, параметризованный запуск (`{{variables}}`) и экспорт записанных сценариев в **Playwright `.spec.ts`** с многошаговыми визуальными диффами `toHaveScreenshot(...)`                                                       |
 | `browser_deck`                                | Открытие или обновление интерактивного MCP App **Browser Control Deck** (EN / RU / 中文, Dark / Light)                                                                                                                            |
+
+---
+
+## Поддержка Firefox и Safari (WebExtension Parity)
+
+Расширение `packages/extension` собирается для **Chrome/Chromium** (`dist/`), **Firefox MV3** (`dist-firefox/`) и **Safari WebExtension** (`dist-safari/`):
+
+```bash
+pnpm build:extension:all   # Сборка dist/ (Chrome), dist-firefox/ (Firefox) и dist-safari/ (Safari)
+pnpm pack:firefox          # Упаковка release/chrome-browser-mcp-firefox.zip (about:debugging / AMO)
+pnpm pack:safari           # Подготовка release/chrome-browser-mcp-safari/ (+ Xcode-проект на macOS)
+```
+
+В Firefox используется нативный `sidebar_action`, в Safari — popup/отдельное окно Control HUD и виртуальная изоляция вкладок AI Agent; при отсутствии `chrome.debugger` расширение автоматически работает через Content Script и `captureVisibleTab`.
+
+---
+
+## Подписываемые командные бандлы политик безопасности (Ed25519)
+
+Команды могут подписывать и распространять защищённые от подделки политики безопасности (`*.cbmcp-policy.json`) на встроенном **Ed25519** (`node:crypto`, полностью локально, без внешних серверов):
+
+```bash
+node packages/server/dist/cli.js policy keygen
+node packages/server/dist/cli.js policy sign --in=team-policy.json --key=<private.pem> --team="SecOps" --enforcement=merge-strict --out=team.cbmcp-policy.json
+node packages/server/dist/cli.js policy trust-key --pub=<public.pem> --label="SecOps"
+node packages/server/dist/cli.js policy import team.cbmcp-policy.json
+```
+
+Поддерживаются режимы `defaults`, `merge-strict` (нельзя ослабить командные блокировки и гейты подтверждений) и `locked`, проверка срока действия `expiresAt` и защита от отката (`bundleVersion`).
 
 ---
 
@@ -313,7 +343,18 @@ pnpm test                           # Unit-, live Broker/MCP и тесты пл�
 pnpm install:local --all --dry-run  # Предпросмотр локальной установки для Antigravity, Codex, OpenCode, OpenChamber и Claude
 pnpm pack:mcpb                      # Сборка пакета .mcpb для вкладки Chat в Claude Desktop (в release/)
 pnpm pack:cws                       # Сборка чистого ZIP-архива для Chrome Web Store (в release/)
+pnpm build:extension:all            # Сборка расширений для Chrome, Firefox и Safari
+pnpm pack:firefox                   # Упаковка Firefox WebExtension ZIP (в release/)
+pnpm pack:safari                    # Подготовка Safari WebExtension (+ опционально Xcode-проект на macOS)
 ```
+
+## Roadmap
+
+- ✅ Паритет WebExtension для Firefox и Safari _(вышло в v3.0.0)_
+- ✅ Многошаговые визуальные диффы (`toHaveScreenshot`) при экспорте Playwright-тестов _(вышло в v3.0.0)_
+- ✅ Подписываемые командные бандлы политик безопасности Ed25519 _(вышло в v3.0.0)_
+- Автоматическая публикация в Mozilla Add-ons (AMO) и Safari App Store
+- Параллельный прогон workflow в нескольких вкладках и встроенный просмотр визуальных диффов в Control Deck
 
 ## Лицензия
 

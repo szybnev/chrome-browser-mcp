@@ -1340,11 +1340,40 @@ export function createBrowserMcpServer(
           .record(z.string(), z.string())
           .optional()
           .describe('Variable values for {{var}} placeholders when action="replay"'),
+        visualDiffMode: z
+          .enum(['marked', 'every-step', 'none'])
+          .optional()
+          .describe('Playwright visual diff mode when action="export_playwright" (default: "marked")'),
+        maxDiffPixelRatio: z
+          .number()
+          .min(0)
+          .max(1)
+          .optional()
+          .describe('Default maxDiffPixelRatio for exported toHaveScreenshot() assertions'),
+        maskSelectors: z
+          .array(z.string().min(1))
+          .max(20)
+          .optional()
+          .describe('Default CSS selectors masked in exported Playwright visual diff assertions'),
+        fullPage: z
+          .boolean()
+          .optional()
+          .describe('Capture full-page visual diff assertions in exported Playwright tests'),
         tabId: z.number().int().optional(),
         profileId: z.string().optional(),
       }),
     },
-    async ({ action, workflowId, variables, tabId, profileId }) => {
+    async ({
+      action,
+      workflowId,
+      variables,
+      visualDiffMode,
+      maxDiffPixelRatio,
+      maskSelectors,
+      fullPage,
+      tabId,
+      profileId,
+    }) => {
       try {
         const workflows = await hub.listWorkflows();
         if (action === 'list') {
@@ -1387,7 +1416,19 @@ export function createBrowserMcpServer(
         }
 
         if (action === 'export_playwright') {
-          return { content: [{ type: 'text', text: exportWorkflowToPlaywright(wf) }] };
+          return {
+            content: [
+              {
+                type: 'text',
+                text: exportWorkflowToPlaywright(wf, {
+                  visualDiffMode: visualDiffMode ?? 'marked',
+                  defaultMaxDiffPixelRatio: maxDiffPixelRatio ?? 0.01,
+                  defaultMaskSelectors: maskSelectors,
+                  fullPage: fullPage ?? false,
+                }),
+              },
+            ],
+          };
         }
 
         // Replay recorded steps through the FULL policy, upload, secret & approval pipeline

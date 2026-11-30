@@ -66,6 +66,7 @@ export function App() {
   const [activeTab, setActiveTab] = useState<PanelTab>('control');
   const [tabQuery, setTabQuery] = useState('');
   const [workflowName, setWorkflowName] = useState('');
+  const [visualDiffMode, setVisualDiffMode] = useState<'marked' | 'every-step' | 'none'>('marked');
   const [wsUrlDraft, setWsUrlDraft] = useState('');
   const [tokenDraft, setTokenDraft] = useState('');
   const [labelDraft, setLabelDraft] = useState('');
@@ -527,8 +528,17 @@ export function App() {
     }
   };
 
+  const handleToggleVisualCheckpoint = async (stepIndex?: number) => {
+    try {
+      await sendSw({ type: 'sp.toggleRecordingVisualCheckpoint', stepIndex });
+      await refresh();
+    } catch (err) {
+      setRecordError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleExportPlaywright = (wf: RecordedWorkflow) => {
-    const code = exportWorkflowToPlaywright(wf);
+    const code = exportWorkflowToPlaywright(wf, { visualDiffMode });
     const slug =
       wf.name
         .toLowerCase()
@@ -908,13 +918,27 @@ export function App() {
                     >
                       {t('recorder.stop')} ({recordingSteps.length})
                     </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={recordingSteps.length === 0}
+                      onClick={() => void handleToggleVisualCheckpoint()}
+                      title="Mark the latest recorded step for Playwright toHaveScreenshot() visual diff"
+                    >
+                      Visual Checkpoint
+                    </button>
                     <button type="button" className="btn" onClick={() => void handleStopRecording(false)}>
                       {t('btn.discard')}
                     </button>
                   </div>
                   {recordingSteps.length > 0 && (
                     <div className="code-preview">
-                      {recordingSteps.map((s, i) => `${i + 1}. ${s.description}`).join('\n')}
+                      {recordingSteps
+                        .map(
+                          (s, i) =>
+                            `${i + 1}. ${s.description}${s.visualAssertion?.enabled ? ' [Visual Diff]' : ''}`,
+                        )
+                        .join('\n')}
                     </div>
                   )}
                 </>
@@ -922,7 +946,20 @@ export function App() {
             </div>
 
             <div className="card">
-              <div className="card-title">{t('section.savedWorkflows')}</div>
+              <div className="card-header">
+                <span className="card-title">{t('section.savedWorkflows')}</span>
+                <select
+                  className="input"
+                  style={{ width: 'auto', padding: '2px 6px', fontSize: 11 }}
+                  aria-label="Playwright Visual Diff Mode"
+                  value={visualDiffMode}
+                  onChange={(e) => setVisualDiffMode(e.target.value as 'marked' | 'every-step' | 'none')}
+                >
+                  <option value="marked">Visual Diff: Marked</option>
+                  <option value="every-step">Visual Diff: Every step</option>
+                  <option value="none">Visual Diff: Off</option>
+                </select>
+              </div>
               {workflows.length === 0 ? (
                 <div className="muted">{t('empty.workflows')}</div>
               ) : (

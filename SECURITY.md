@@ -4,17 +4,19 @@
 
 | Version | Supported              |
 | ------- | ---------------------- |
-| `1.x`   | ✅ Yes                 |
-| `< 1.0` | ❌ Upgrade to `1.0.0+` |
+| `3.x`   | ✅ Yes                 |
+| `2.x`   | ✅ Security fixes      |
+| `< 2.0` | ❌ Upgrade to `3.0.0+` |
 
 ## Architecture & Trust Boundaries
 
 Chrome Browser MCP is designed as a **100% local-first** bridge:
 
 - The companion broker binds strictly to loopback (`127.0.0.1`) with Host/Origin validation and a per-machine pairing token.
-- Agents are scoped by default to the dedicated cyan **AI Agent** tab group; sensitive domains (banking, password managers, `chrome://*`) are hard-blocked by default.
-- Untrusted web content is filtered for hidden/zero-opacity/offscreen traps, stripped of invisible Unicode/bidi-override characters, scanned for prompt-injection phrases, and wrapped in `<<<UNTRUSTED_PAGE_CONTENT>>>` boundaries.
+- Agents are scoped by default to the dedicated cyan **AI Agent** tab group (or virtual agent tab scope on browsers without `tabGroups`); sensitive domains (banking, password managers, `chrome://*`) are hard-blocked by default.
+- Untrusted web content is filtered for hidden/zero-opacity/offscreen traps, stripped of invisible Unicode/bidi-override characters, scanned for prompt-injection phrases, and wrapped in `<<<UNTRUSTED_PAGE_CONTENT>>>` boundaries with per-call nonces.
 - Password inputs are masked (`{{PASSWORD}}`) in recorded workflows and gated behind explicit user approval.
+- **Team-Shareable Signed Security Policy Bundles**: signed locally with **Ed25519** (`node:crypto`) over deterministic canonical JSON, verified against locally pinned public keys (`~/.chrome-browser-mcp/trusted-signers.json`, mode `0o600`), with `expiresAt` expiration checks, monotonic `bundleVersion` anti-rollback protection, and fail-closed `merge-strict` / `locked` enforcement in `BrowserBrokerHub`.
 
 ## Reporting a Vulnerability
 

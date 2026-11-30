@@ -986,6 +986,24 @@ export function BrowserDeckView({ transport }: BrowserDeckViewProps) {
         {/* SECURITY */}
         <section role="tabpanel" aria-labelledby="deck-tab-security" hidden={activeTab !== 'security'}>
           <div className="panel-inner">
+            {deckState.activePolicyBundle && (
+              <div className="card" style={{ borderColor: 'var(--accent-text)' }}>
+                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong>
+                    Signed Team Policy: {deckState.activePolicyBundle.teamName} (v
+                    {deckState.activePolicyBundle.bundleVersion})
+                  </strong>
+                  <span className="pill accent">{deckState.activePolicyBundle.enforcement}</span>
+                </div>
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Bundle: <code>{deckState.activePolicyBundle.bundleId}</code> · Key:{' '}
+                  <code>{deckState.activePolicyBundle.keyId}</code>
+                  {deckState.activePolicyBundle.lockedFields.length > 0
+                    ? ` · Locked: ${deckState.activePolicyBundle.lockedFields.join(', ')}`
+                    : ''}
+                </div>
+              </div>
+            )}
             <div className="card security-card">
               <strong>{tr('deck.securityTitle')}</strong>
               <div className="security-row">

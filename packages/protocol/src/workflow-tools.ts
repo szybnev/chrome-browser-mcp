@@ -1,4 +1,10 @@
-import type { ActionStep, RecordedWorkflow } from './schemas.js';
+import type {
+  ActionStep,
+  PlaywrightExportOptions,
+  RecordedStep,
+  RecordedWorkflow,
+  VisualAssertionConfig,
+} from './schemas.js';
 
 const VAR_PLACEHOLDER_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*\}\}/g;
 
@@ -144,7 +150,112 @@ function formatTsValueExpr(raw: string, sensitiveNames: Set<string>): string {
   return `'${escapeSingleQuoted(raw)}'`;
 }
 
-export function exportWorkflowToPlaywright(workflow: RecordedWorkflow): string {
+function slugifySnapshotName(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, 80);
+  return cleaned || 'step';
+}
+
+function resolveSnapshotFilename(
+  workflowSlug: string,
+  stepIndex: number,
+  config: VisualAssertionConfig | undefined,
+): string {
+  if (config?.name) {
+    const base = slugifySnapshotName(config.name.replace(/\.png$/i, ''));
+    return `${base}.png`;
+  }
+  return `${workflowSlug}-step-${stepIndex + 1}.png`;
+}
+
+function buildVisualAssertionLine(
+  snapshotFile: string,
+  locator: string | null,
+  config: VisualAssertionConfig | undefined,
+  options: Required<Pick<PlaywrightExportOptions, 'defaultMaxDiffPixelRatio' | 'fullPage' | 'animations'>> & {
+    defaultMaskSelectors?: string[];
+  },
+): string {
+  const scope = config?.scope ?? (options.fullPage ? 'fullPage' : 'viewport');
+  const target = scope === 'element' && locator ? locator : 'page';
+  const parts: string[] = [];
+
+  const animations = config?.animations ?? options.animations;
+  parts.push(`animations: '${animations}'`);
+
+  if (scope === 'fullPage' && target === 'page') {
+    parts.push('fullPage: true');
+  }
+
+  const maxDiffPixelRatio = config?.maxDiffPixelRatio ?? options.defaultMaxDiffPixelRatio;
+  if (typeof maxDiffPixelRatio === 'number') {
+    parts.push(`maxDiffPixelRatio: ${maxDiffPixelRatio}`);
+  }
+
+  if (typeof config?.maxDiffPixels === 'number') {
+    parts.push(`maxDiffPixels: ${config.maxDiffPixels}`);
+  }
+
+  if (typeof config?.threshold === 'number' && config.threshold !== 0.2) {
+    parts.push(`threshold: ${config.threshold}`);
+  }
+
+  const masks = config?.maskSelectors?.length ? config.maskSelectors : options.defaultMaskSelectors;
+  if (masks && masks.length > 0) {
+    const maskExprs = masks.map((sel) => `page.locator('${escapeSingleQuoted(sel)}')`).join(', ');
+    parts.push(`mask: [${maskExprs}]`);
+  }
+
+  return `  await expect(${target}).toHaveScreenshot('${escapeSingleQuoted(snapshotFile)}', { ${parts.join(', ')} });`;
+}
+
+function shouldEmitVisualAssertion(
+  entry: RecordedStep,
+  visualDiffMode: 'marked' | 'every-step' | 'none',
+): boolean {
+  if (visualDiffMode === 'none') return false;
+  if (visualDiffMode === 'every-step') {
+    return entry.visualAssertion?.enabled !== false;
+  }
+  return entry.visualAssertion?.enabled === true;
+}
+
+export interface PlaywrightVisualBaseline {
+  filename: string;
+  stepIndex: number;
+  dataUrl: string;
+}
+
+export interface PlaywrightWorkflowBundle {
+  specFilename: string;
+  specSource: string;
+  baselines: PlaywrightVisualBaseline[];
+}
+
+export function exportWorkflowToPlaywright(
+  workflow: RecordedWorkflow,
+  options?: Partial<PlaywrightExportOptions>,
+): string {
+  return exportWorkflowPlaywrightBundle(workflow, options).specSource;
+}
+
+export function exportWorkflowPlaywrightBundle(
+  workflow: RecordedWorkflow,
+  options?: Partial<PlaywrightExportOptions>,
+): PlaywrightWorkflowBundle {
+  const visualDiffMode = options?.visualDiffMode ?? 'marked';
+  const defaultMaxDiffPixelRatio = options?.defaultMaxDiffPixelRatio ?? 0.01;
+  const fullPage = options?.fullPage ?? false;
+  const animations = options?.animations ?? 'disabled';
+  const defaultMaskSelectors = options?.defaultMaskSelectors;
+
+  const workflowSlug = slugifySnapshotName(workflow.name || workflow.id);
+  const baselines: PlaywrightVisualBaseline[] = [];
+
   const paramNames = extractWorkflowParamNames(workflow);
   const sensitiveSet = new Set((workflow.parameters ?? []).filter((p) => p.sensitive).map((p) => p.name));
   const defaults = new Map((workflow.parameters ?? []).map((p) => [p.name, p.defaultValue ?? '']));
@@ -174,7 +285,8 @@ export function exportWorkflowToPlaywright(workflow: RecordedWorkflow): string {
     lines.push(`  await page.goto(${formatTsValueExpr(workflow.startUrl, sensitiveSet)});`);
   }
 
-  for (const entry of workflow.steps) {
+  for (let stepIndex = 0; stepIndex < workflow.steps.length; stepIndex++) {
+    const entry = workflow.steps[stepIndex]!;
     const s = entry.step;
     const locator =
       'selector' in s && s.selector
@@ -271,8 +383,31 @@ export function exportWorkflowToPlaywright(workflow: RecordedWorkflow): string {
         );
         break;
     }
+
+    if (shouldEmitVisualAssertion(entry, visualDiffMode)) {
+      const snapshotFile = resolveSnapshotFilename(workflowSlug, stepIndex, entry.visualAssertion);
+      lines.push(
+        buildVisualAssertionLine(snapshotFile, locator, entry.visualAssertion, {
+          defaultMaxDiffPixelRatio,
+          fullPage,
+          animations,
+          defaultMaskSelectors,
+        }),
+      );
+      if (entry.visualAssertion?.baselineDataUrl) {
+        baselines.push({
+          filename: snapshotFile,
+          stepIndex,
+          dataUrl: entry.visualAssertion.baselineDataUrl,
+        });
+      }
+    }
   }
 
   lines.push('});', '');
-  return lines.join('\n');
+  return {
+    specFilename: `${workflowSlug}.spec.ts`,
+    specSource: lines.join('\n'),
+    baselines,
+  };
 }

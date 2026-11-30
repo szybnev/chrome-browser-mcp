@@ -7,6 +7,7 @@ import {
   redactSensitiveHeaders,
   type SnapshotNode,
 } from '@chrome-browser-mcp/protocol';
+import { detectBrowserKind, isDebuggerSupported } from '../shared/browser-compat.js';
 
 const CDP_VERSION = '1.3';
 const MAX_LOGS_PER_TAB = 120;
@@ -91,6 +92,7 @@ export class CdpManager {
   initListeners(): void {
     if (this.initializedListeners) return;
     this.initializedListeners = true;
+    if (!isDebuggerSupported()) return;
 
     chrome.debugger.onEvent.addListener((source, method, params) => {
       if (typeof source.tabId !== 'number') return;
@@ -121,6 +123,14 @@ export class CdpManager {
   }
 
   async ensureAttached(tabId: number): Promise<boolean> {
+    if (!isDebuggerSupported()) {
+      const browser = detectBrowserKind();
+      this.lastAttachErrors.set(
+        tabId,
+        `UNSUPPORTED_ON_BROWSER: chrome.debugger CDP is unavailable in ${browser}. Using Content Script engine instead.`,
+      );
+      return false;
+    }
     const existing = this.sessions.get(tabId);
     if (existing?.state === 'attached') {
       existing.lastUsedAt = Date.now();

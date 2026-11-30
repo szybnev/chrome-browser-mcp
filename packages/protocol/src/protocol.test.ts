@@ -4,6 +4,7 @@ import {
   compareSemver,
   computeSnapshotDiff,
   DEFAULT_BLOCKED_DOMAINS,
+  exportWorkflowPlaywrightBundle,
   exportWorkflowToPlaywright,
   extractWorkflowParamNames,
   formatFullSnapshot,
@@ -405,5 +406,60 @@ describe('v2.0 Protocol Enhancements (Read-Only, Body Redaction, Workflows, i18n
     expect(compareSemver('2.3.2', '2.3.2-rc.1')).toBe(1);
     expect(compareSemver('2.3.2-rc.1', '2.3.2')).toBe(-1);
     expect(compareSemver('invalid', '2.3.2')).toBe(0);
+  });
+
+  it('exports multi-step Playwright visual diff assertions safely across modes and bundles', () => {
+    const wf = {
+      id: 'wf-vis',
+      name: 'Checkout Flow',
+      createdAt: 1,
+      startUrl: 'https://shop.example.com/cart',
+      steps: [
+        {
+          timestamp: 1,
+          url: 'https://shop.example.com/cart',
+          description: 'Click checkout',
+          maskedSensitiveValue: false,
+          step: { kind: 'click' as const, selector: '#checkout-btn', button: 'left' as const, clickCount: 1 },
+          visualAssertion: {
+            enabled: true,
+            name: '../evil/../../Cart Summary!.png',
+            scope: 'fullPage' as const,
+            maxDiffPixelRatio: 0.02,
+            threshold: 0.2,
+            animations: 'disabled' as const,
+            maskSelectors: ['.live-clock', "[data-test='ad']"],
+            baselineDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+          },
+        },
+        {
+          timestamp: 2,
+          url: 'https://shop.example.com/pay',
+          description: 'Hover total',
+          maskedSensitiveValue: false,
+          step: { kind: 'hover' as const, selector: '#total-box' },
+        },
+      ],
+    };
+
+    const markedBundle = exportWorkflowPlaywrightBundle(wf, { visualDiffMode: 'marked' });
+    expect(markedBundle.specFilename).toBe('checkout-flow.spec.ts');
+    expect(markedBundle.baselines).toHaveLength(1);
+    expect(markedBundle.baselines[0]?.filename).toBe('evil-cart-summary.png');
+    expect(markedBundle.specSource).toContain(
+      "await expect(page).toHaveScreenshot('evil-cart-summary.png', { animations: 'disabled', fullPage: true, maxDiffPixelRatio: 0.02, mask: [page.locator('.live-clock'), page.locator('[data-test=\\'ad\\']')] });",
+    );
+    // Unmarked step should not have assertion in 'marked' mode
+    expect(markedBundle.specSource.match(/toHaveScreenshot/g)?.length).toBe(1);
+
+    const everyStep = exportWorkflowToPlaywright(wf, {
+      visualDiffMode: 'every-step',
+      defaultMaxDiffPixelRatio: 0.05,
+    });
+    expect(everyStep.match(/toHaveScreenshot/g)?.length).toBe(2);
+    expect(everyStep).toContain("toHaveScreenshot('checkout-flow-step-2.png'");
+
+    const noneMode = exportWorkflowToPlaywright(wf, { visualDiffMode: 'none' });
+    expect(noneMode).not.toContain('toHaveScreenshot');
   });
 });

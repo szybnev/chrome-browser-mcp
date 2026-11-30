@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — Chrome Browser MCP
 
-> Last Updated: 2026-11-25
+> Last Updated: 2026-11-30
 
 ## Store Listing
 
@@ -17,8 +17,9 @@ Key features:
 Work in a dedicated AI Agent tab group so assistants only touch tabs you share
 Attach or detach any tab in one click, or pause all automation instantly
 Review live action logs, approve sensitive steps, and protect private domains with an editable blocklist
-Record step-by-step browser flows by hand and reuse them with your assistant
-Inspect console errors, network failures, and accessibility checks directly from your assistant
+Record step-by-step browser flows by hand and export Playwright tests with optional visual diff assertions
+Capture tab screen recordings and inspect console errors, network failures, and accessibility checks directly from your assistant
+Enforce team-shareable Ed25519 signed security policy bundles locally with zero telemetry
 Switch smoothly between Dark and Light themes with persistent preferences
 Connect multiple browser profiles at the same time on your local machine
 
