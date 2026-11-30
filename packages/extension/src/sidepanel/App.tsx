@@ -4,6 +4,7 @@ import {
   exportWorkflowToPlaywright,
   extractWorkflowParamNames,
   getPauseShortcut,
+  getPickerShortcut,
   type I18nKey,
   type LocalePreference,
   READ_ONLY_DOMAIN_PRESETS,
@@ -223,6 +224,7 @@ export function App() {
   const locale = resolveLocale(settings.locale);
   const t = (key: I18nKey, vars?: Record<string, string | number>) => translate(locale, key, vars);
   const pauseShortcut = getPauseShortcut();
+  const pickerShortcut = getPickerShortcut();
   const isRecording = runtime.recordingTabId !== null;
   const pendingDialogs = Object.values(runtime.pendingDialogs ?? {});
   const brokerHttpBase = settings.wsUrl
@@ -727,7 +729,7 @@ export function App() {
               <div className="card-header">
                 <span className="card-title">Element Picker</span>
                 <div className="row">
-                  <kbd className="kbd-chip">Alt+Shift+E</kbd>
+                  <kbd className="kbd-chip">{pickerShortcut}</kbd>
                   <button
                     type="button"
                     className={`btn small ${runtime.pickerTabId !== null ? 'danger' : 'primary'}`}
@@ -792,8 +794,8 @@ export function App() {
                 </>
               ) : (
                 <div className="muted">
-                  Click Pick Element (or press Alt+Shift+E), hover any element on the page, and click to copy
-                  a compact locator prompt for your AI agent.
+                  Click Pick Element (or press {pickerShortcut}), hover any element on the page, and click to
+                  copy a compact locator prompt for your AI agent.
                 </div>
               )}
             </div>

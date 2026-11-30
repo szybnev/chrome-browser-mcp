@@ -472,7 +472,7 @@ export function BrowserDeckView({ transport }: BrowserDeckViewProps) {
             type="button"
             className={`btn small ${deckState.pickerActiveTabId !== null && deckState.pickerActiveTabId !== undefined ? 'primary' : ''}`}
             disabled={busy || deckState.profiles.length === 0}
-            title="Pick an element on the active browser page (Alt+Shift+E)"
+            title="Pick an element on the active browser page (⌘⇧E on macOS / Alt+Shift+E)"
             onClick={() =>
               void callDeckTool('deck_pick_element', {
                 action:

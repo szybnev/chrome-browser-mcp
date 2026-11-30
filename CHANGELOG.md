@@ -4,6 +4,12 @@ All notable changes to **Chrome Browser MCP** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.2.0] - 2026-12-01
+
+### Fixed
+
+- **macOS Element Picker Shortcut (`⌘⇧E`)**: updated `commands.toggle-element-picker.suggested_key.mac` in `packages/extension/manifest.json` from `Alt+Shift+E` to `Command+Shift+E`, added `getPickerShortcut()` in `@chrome-browser-mcp/protocol`, and displayed platform-aware `⌘⇧E` / `Alt+Shift+E` hints in Chrome Side Panel and Browser Control Deck.
+
 ## [3.1.0] - 2026-11-30
 
 ### Added

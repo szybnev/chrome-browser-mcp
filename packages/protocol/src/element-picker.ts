@@ -26,6 +26,19 @@ function cleanInline(raw: string | undefined, maxLen: number): string {
     .slice(0, maxLen);
 }
 
+export function getPickerShortcut(): string {
+  const platform =
+    typeof navigator !== 'undefined'
+      ? (
+          (navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform ??
+          navigator.platform ??
+          navigator.userAgent ??
+          ''
+        ).toLowerCase()
+      : '';
+  return platform.includes('mac') ? '⌘⇧E' : 'Alt+Shift+E';
+}
+
 /**
  * Formats a picked page element into a compact, agent-ready prompt block
  * suitable for pasting directly into an AI coding assistant or reading via MCP.
