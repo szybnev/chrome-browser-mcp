@@ -7,6 +7,7 @@ import {
   type RecordedStep,
   type SnapshotNode,
 } from '@chrome-browser-mcp/protocol';
+import { waitForPaintFrame } from './paint-frame.js';
 import { safeFocus } from './safe-focus.js';
 
 declare global {
@@ -243,45 +244,43 @@ if (!window.__CHROME_BROWSER_MCP_LOADED__) {
     if (show && refMap.size === 0) {
       buildSnapshot({ tabId: 0, includeOffscreen: false, maxNodes: 120 });
     }
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
-        ensureHud();
-        if (!somContainer) {
-          resolve();
-          return;
-        }
-        somContainer.textContent = '';
-        if (!show) {
-          requestAnimationFrame(() => resolve());
-          return;
-        }
-        const entries = [...refMap.entries()].slice(0, 120);
-        const frag = document.createDocumentFragment();
-        for (const [ref, el] of entries) {
-          if (!el.isConnected) continue;
-          const rect = el.getBoundingClientRect();
-          if (rect.width < 2 || rect.height < 2) continue;
-          if (
-            rect.bottom < 0 ||
-            rect.top > window.innerHeight ||
-            rect.right < 0 ||
-            rect.left > window.innerWidth
-          ) {
-            continue;
-          }
-          const tag = document.createElement('div');
-          tag.className = 'som-tag';
-          tag.textContent = ref;
-          tag.style.left = `${Math.max(2, Math.round(rect.left))}px`;
-          tag.style.top = `${Math.max(2, Math.round(rect.top))}px`;
-          frag.appendChild(tag);
-        }
-        somContainer.appendChild(frag);
-        // Force layout & wait a second compositor frame so captureVisibleTab/CDP captures the painted badges
-        void somContainer.offsetHeight;
-        requestAnimationFrame(() => resolve());
-      });
-    });
+    if (!document.hidden) {
+      await waitForPaintFrame(80, 16);
+    }
+    ensureHud();
+    if (!somContainer) {
+      return;
+    }
+    somContainer.textContent = '';
+    if (!show) {
+      await waitForPaintFrame(80, 0);
+      return;
+    }
+    const entries = [...refMap.entries()].slice(0, 120);
+    const frag = document.createDocumentFragment();
+    for (const [ref, el] of entries) {
+      if (!el.isConnected) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      if (
+        rect.bottom < 0 ||
+        rect.top > window.innerHeight ||
+        rect.right < 0 ||
+        rect.left > window.innerWidth
+      ) {
+        continue;
+      }
+      const tag = document.createElement('div');
+      tag.className = 'som-tag';
+      tag.textContent = ref;
+      tag.style.left = `${Math.max(2, Math.round(rect.left))}px`;
+      tag.style.top = `${Math.max(2, Math.round(rect.top))}px`;
+      frag.appendChild(tag);
+    }
+    somContainer.appendChild(frag);
+    // Force layout & wait a compositor frame (or bounded fallback when hidden) so captureVisibleTab/CDP captures the painted badges
+    void somContainer.offsetHeight;
+    await waitForPaintFrame(80, 16);
   }
 
   // -------------------------------------------------------------------------

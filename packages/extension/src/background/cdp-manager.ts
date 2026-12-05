@@ -503,12 +503,20 @@ export class CdpManager {
     const applied: string[] = [];
 
     if (config.preset === 'reset') {
+      await this.send(tabId, 'Emulation.clearDeviceMetricsOverride');
       await Promise.allSettled([
-        this.send(tabId, 'Emulation.clearDeviceMetricsOverride'),
         this.send(tabId, 'Emulation.setEmulatedMedia', { features: [] }),
         this.send(tabId, 'Network.emulateNetworkConditions', NETWORK_PRESETS.online),
         this.send(tabId, 'Emulation.clearGeolocationOverride'),
       ]);
+      // On hidden/background tabs, Chromium defers syncing restored VisualProperties
+      // back to Blink until a compositor frame runs. Trigger a minimal 1x1 capture to
+      // flush the cleared viewport without activating the tab.
+      await this.send(tabId, 'Page.captureScreenshot', {
+        format: 'jpeg',
+        quality: 10,
+        clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
+      }).catch(() => {});
       return { applied: ['reset'] };
     }
 

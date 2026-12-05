@@ -90,4 +90,50 @@ describe('CdpManager screencast support', () => {
     await manager.detachIdleTabs(-1);
     expect(detachSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('clears device metrics and flushes compositor frame on emulation reset', async () => {
+    const sentCommands: Array<{ tabId?: number; method: string; params?: Record<string, unknown> }> = [];
+
+    (globalThis as Record<string, unknown>).chrome = {
+      debugger: {
+        onEvent: { addListener: () => {} },
+        onDetach: { addListener: () => {} },
+        attach: vi.fn(async () => {}),
+        detach: vi.fn(async () => {}),
+        sendCommand: vi.fn(
+          async (target: { tabId?: number }, method: string, params?: Record<string, unknown>) => {
+            sentCommands.push({ tabId: target.tabId, method, params });
+            return {};
+          },
+        ),
+      },
+    };
+
+    const manager = new CdpManager({
+      onConsole: () => {},
+      onNetwork: () => {},
+      onDetachChange: () => {},
+    });
+
+    const result = await manager.setEmulation(77, { preset: 'reset' });
+    expect(result).toEqual({ applied: ['reset'] });
+
+    const methods = sentCommands.map((c) => c.method);
+    expect(methods).toContain('Emulation.clearDeviceMetricsOverride');
+    expect(methods).toContain('Emulation.setEmulatedMedia');
+    expect(methods).toContain('Network.emulateNetworkConditions');
+    expect(methods).toContain('Emulation.clearGeolocationOverride');
+
+    const flushCmd = sentCommands.find((c) => c.method === 'Page.captureScreenshot');
+    expect(flushCmd).toBeDefined();
+    expect(flushCmd?.params).toEqual({
+      format: 'jpeg',
+      quality: 10,
+      clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
+    });
+
+    const clearIdx = methods.indexOf('Emulation.clearDeviceMetricsOverride');
+    const flushIdx = methods.indexOf('Page.captureScreenshot');
+    expect(clearIdx).toBeLessThan(flushIdx);
+  });
 });
