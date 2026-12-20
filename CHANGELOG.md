@@ -4,6 +4,13 @@ All notable changes to **Chrome Browser MCP** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.3.1] - 2026-12-20
+
+### Changed
+
+- **Dependency & Bundle Updates**:
+  - Merged Dependabot runtime dependency updates (`#6`) and dev-tooling updates (`#4`), rebuilt all tracked desktop plugin bundles (`plugins/{codex,openchamber,opencode,claude}`), and synced `biome.json` schema to `2.6.10`.
+
 ## [3.3.0] - 2026-12-20
 
 ### Added

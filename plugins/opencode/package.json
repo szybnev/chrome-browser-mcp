@@ -1,6 +1,6 @@
 {
   "name": "opencode-chrome-browser-mcp",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "Chrome Browser MCP plugin for OpenCode Desktop — auto-registers the Chrome Browser MCP server.",
   "private": true,
   "type": "module",
