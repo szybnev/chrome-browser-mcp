@@ -26,21 +26,69 @@ export class RemoteBrokerHub implements BrowserHubInterface {
   private cachedPolicy: SecurityPolicy = SecurityPolicySchema.parse({});
   private cachedPaused = false;
   private localSnapshots = new Map<string, PageSnapshot>();
+  private recoveryPromise: Promise<void> | null = null;
+  private lastRecoveredAt = 0;
 
   constructor(
     private readonly brokerUrl: string,
     private readonly token: string,
+    private readonly onConnectionLost?: () => Promise<void>,
   ) {}
 
-  private async post<T>(path: string, body: unknown = {}): Promise<T> {
-    const res = await fetch(`${this.brokerUrl}${path}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-broker-token': this.token,
-      },
-      body: JSON.stringify(body),
-    });
+  private isConnectionError(err: unknown): boolean {
+    if (!(err instanceof Error)) return false;
+    const msg = err.message.toLowerCase();
+    const causeMsg =
+      err.cause instanceof Error ? err.cause.message.toLowerCase() : String(err.cause ?? '').toLowerCase();
+    const combined = `${msg} ${causeMsg}`;
+    return (
+      combined.includes('fetch failed') ||
+      combined.includes('econnrefused') ||
+      combined.includes('econnreset') ||
+      combined.includes('und_err_socket') ||
+      combined.includes('socket hang up') ||
+      combined.includes('other side closed')
+    );
+  }
+
+  private async recoverConnection(): Promise<void> {
+    if (!this.onConnectionLost) return;
+    if (this.recoveryPromise) {
+      await this.recoveryPromise;
+      return;
+    }
+    // Coalesce concurrent failures that arrive right after a recovery just completed
+    if (Date.now() - this.lastRecoveredAt < 500) {
+      return;
+    }
+    this.recoveryPromise = this.onConnectionLost()
+      .then(() => {
+        this.lastRecoveredAt = Date.now();
+      })
+      .finally(() => {
+        this.recoveryPromise = null;
+      });
+    await this.recoveryPromise;
+  }
+
+  private async post<T>(path: string, body: unknown = {}, allowRetry = true): Promise<T> {
+    let res: Response;
+    try {
+      res = await fetch(`${this.brokerUrl}${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-broker-token': this.token,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (err) {
+      if (allowRetry && this.onConnectionLost && this.isConnectionError(err)) {
+        await this.recoverConnection();
+        return this.post<T>(path, body, false);
+      }
+      throw err;
+    }
     const text = await res.text();
     let parsed: { ok?: boolean; data?: T; error?: string };
     try {
@@ -93,6 +141,7 @@ export class RemoteBrokerHub implements BrowserHubInterface {
     params: Record<string, unknown> = {},
     options?: {
       profileId?: string;
+      profileIdSource?: 'explicit' | 'session';
       timeoutMs?: number;
       toolLabel?: string;
       skipPauseCheck?: boolean;

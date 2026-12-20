@@ -566,18 +566,15 @@ describe('Multi-Harness Desktop GUI Integrations', () => {
       expect(cfg.command).toContain('stdio');
     });
 
-    it('prebuilt ./gui-experimental CJS bundle keeps OpenCode runtime modules external and has no npx fallback', () => {
+    it('exports server bundle without legacy ./gui-experimental CJS bundle or npx fallback', () => {
       const pkg = JSON.parse(readFileSync(resolve(ROOT_DIR, 'plugins/opencode/package.json'), 'utf8'));
-      expect(pkg.exports['./gui-experimental']).toBe('./bundle/gui-experimental.cjs');
+      expect(pkg.exports['.']).toBe('./bundle/server.js');
+      expect(pkg.exports['./gui-experimental']).toBeUndefined();
+      expect(existsSync(resolve(ROOT_DIR, 'plugins/opencode/bundle/gui-experimental.cjs'))).toBe(false);
       expect(existsSync(resolve(ROOT_DIR, 'plugins/opencode/server/cli.js'))).toBe(true);
       expect(existsSync(resolve(ROOT_DIR, 'plugins/opencode/server/app/deck.html'))).toBe(true);
 
-      const bundle = readFileSync(resolve(ROOT_DIR, 'plugins/opencode/bundle/gui-experimental.cjs'), 'utf8');
       const serverBundle = readFileSync(resolve(ROOT_DIR, 'plugins/opencode/bundle/server.js'), 'utf8');
-      expect(bundle).toContain('require("@opencode/plugin/gui")');
-      expect(bundle).toContain('require("effect")');
-      expect(bundle).toContain('require("solid-js")');
-      expect(bundle).not.toContain('chrome-browser-mcp@');
       expect(serverBundle).not.toContain('chrome-browser-mcp@');
     });
 

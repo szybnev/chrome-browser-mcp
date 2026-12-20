@@ -3,7 +3,7 @@
  * Builds prebuilt, self-contained artifacts for all desktop GUI harness plugins:
  *   1. Codex Desktop Plugin          (`plugins/codex/server/cli.js`, `server/app/deck.html`)
  *   2. OpenChamber Desktop Extension (`plugins/openchamber/panel/main.js`, `panel/styles.css`, `service/main.js`)
- *   3. OpenCode Desktop GUI Plugin   (`plugins/opencode/bundle/server.js`, `bundle/gui-experimental.cjs`)
+ *   3. OpenCode Desktop Plugin       (`plugins/opencode/bundle/server.js`)
  *   4. Claude Desktop Mod            (`plugins/claude/hooks/register.js`)
  *
  * Uses the workspace's pinned esbuild dev dependency.
@@ -107,7 +107,7 @@ async function buildOpenCode() {
   const bundleDir = resolve(rootDir, 'plugins/opencode/bundle');
   mkdirSync(bundleDir, { recursive: true });
 
-  // 1. Server plugin (auto-registers chrome-browser MCP server via ctx.mcp.transform)
+  // Server plugin (auto-registers chrome-browser MCP server via ctx.mcp.transform)
   await esbuild.build({
     entryPoints: [resolve(rootDir, 'plugins/opencode/src/server.ts')],
     outfile: resolve(bundleDir, 'server.js'),
@@ -117,37 +117,7 @@ async function buildOpenCode() {
     target: ['node22'],
   });
 
-  // 2. ./gui-experimental single CommonJS bundle (dual-process: setup + main)
-  // Keep OpenCode host-provided modules external as required by @opencode/plugin/gui
-  await esbuild.build({
-    entryPoints: [resolve(rootDir, 'plugins/opencode/src/gui.tsx')],
-    outfile: resolve(bundleDir, 'gui-experimental.cjs'),
-    bundle: true,
-    format: 'cjs',
-    platform: 'browser',
-    target: ['es2022'],
-    jsx: 'automatic',
-    minify: true,
-    nodePaths: [mcpAppNodeModules],
-    define: { 'process.env.NODE_ENV': '"production"' },
-    loader: { '.css': 'text' },
-    external: [
-      '@opencode/plugin/gui',
-      '@opencode/plugin/gui/*',
-      '@opencode/plugin/rpc',
-      '@opencode/schema/rpc',
-      '@opencode/client',
-      '@opencode/client/*',
-      'effect',
-      'solid-js',
-      'solid-js/*',
-      'electron',
-      'node:*',
-    ],
-    plugins: [workspaceAliasPlugin],
-  });
-
-  console.log('[build-plugins] OpenCode Desktop GUI plugin built -> plugins/opencode/bundle/');
+  console.log('[build-plugins] OpenCode plugin built -> plugins/opencode/bundle/server.js');
 }
 
 async function buildClaudeMod() {

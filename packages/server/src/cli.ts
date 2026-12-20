@@ -100,7 +100,23 @@ async function runStdioShim(port?: number, dataDir?: string): Promise<void> {
 
   // Acquire broker lease so broker stays alive while at least one stdio agent is active
   let leaseId: string | undefined;
-  const renewLease = async () => {
+  let consecutiveHeartbeatFailures = 0;
+  let recoveryInFlight: Promise<void> | null = null;
+
+  const ensureBrokerAndLease = async () => {
+    if (!recoveryInFlight) {
+      recoveryInFlight = (async () => {
+        await ensureBrokerRunning(config);
+        leaseId = undefined;
+        await renewLease(false);
+      })().finally(() => {
+        recoveryInFlight = null;
+      });
+    }
+    await recoveryInFlight;
+  };
+
+  const renewLease = async (allowRespawn = true) => {
     try {
       const res = await fetch(`${config.brokerUrl}/internal/lease`, {
         method: 'POST',
@@ -113,14 +129,19 @@ async function runStdioShim(port?: number, dataDir?: string): Promise<void> {
       if (res.ok) {
         const json = (await res.json()) as { data?: { leaseId?: string } };
         leaseId = json.data?.leaseId ?? leaseId;
+        consecutiveHeartbeatFailures = 0;
       }
     } catch {
-      // ignore transient heartbeat failure
+      consecutiveHeartbeatFailures++;
+      if (allowRespawn && consecutiveHeartbeatFailures >= 2) {
+        consecutiveHeartbeatFailures = 0;
+        void ensureBrokerAndLease().catch(() => {});
+      }
     }
   };
 
-  await renewLease();
-  const heartbeat = setInterval(() => void renewLease(), 15_000);
+  await renewLease(false);
+  const heartbeat = setInterval(() => void renewLease(true), 15_000);
   heartbeat.unref();
 
   const releaseLease = async () => {
@@ -140,7 +161,7 @@ async function runStdioShim(port?: number, dataDir?: string): Promise<void> {
     }
   };
 
-  const remoteHub = new RemoteBrokerHub(config.brokerUrl, config.token);
+  const remoteHub = new RemoteBrokerHub(config.brokerUrl, config.token, ensureBrokerAndLease);
   const mcpServer = createBrowserMcpServer(remoteHub);
   const transport = new StdioServerTransport();
 

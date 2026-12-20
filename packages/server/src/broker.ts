@@ -26,6 +26,7 @@ export interface BrokerDaemonHandle {
 
 const LEASE_TTL_MS = 45_000;
 const IDLE_GRACE_MS = 20_000;
+const MCP_SESSION_TTL_MS = 30 * 60_000;
 const PIN_TTL_MS = 120_000;
 const MAX_PIN_ATTEMPTS = 5;
 const MAX_JSON_BODY_BYTES = 10 * 1024 * 1024;
@@ -145,10 +146,30 @@ export async function startBrokerDaemon(options?: {
   hub.setPinFactory(createPairingPin);
 
   const leases = new Map<string, number>();
+  const mcpSessions = new Map<
+    string,
+    {
+      server: ReturnType<typeof createBrowserMcpServer>;
+      transport: NodeStreamableHTTPServerTransport;
+      lastSeenAt: number;
+    }
+  >();
   let hadLeases = false;
   let idleExitTimer: NodeJS.Timeout | null = null;
 
+  const sweepExpiredMcpSessions = () => {
+    const cutoff = Date.now() - MCP_SESSION_TTL_MS;
+    for (const [sid, entry] of mcpSessions.entries()) {
+      if (entry.lastSeenAt < cutoff) {
+        mcpSessions.delete(sid);
+        void entry.transport.close().catch(() => {});
+        void entry.server.close().catch(() => {});
+      }
+    }
+  };
+
   const scheduleIdleCheck = () => {
+    sweepExpiredMcpSessions();
     if (!options?.idleExit) return;
     const now = Date.now();
     for (const [id, expiresAt] of leases.entries()) {
@@ -310,6 +331,81 @@ export async function startBrokerDaemon(options?: {
           });
           return;
         }
+
+        const sessionIdHeader = req.headers['mcp-session-id'];
+        const existingSessionId =
+          typeof sessionIdHeader === 'string' && sessionIdHeader.trim().length > 0
+            ? sessionIdHeader.trim()
+            : undefined;
+
+        if (existingSessionId) {
+          const existing = mcpSessions.get(existingSessionId);
+          if (!existing) {
+            writeJson(res, 404, {
+              ok: false,
+              error: `Unknown or expired MCP session "${existingSessionId}". Re-initialize the MCP session.`,
+            });
+            return;
+          }
+          existing.lastSeenAt = Date.now();
+          if (req.method === 'DELETE') {
+            mcpSessions.delete(existingSessionId);
+          }
+          await existing.transport.handleRequest(req, res);
+          return;
+        }
+
+        if (req.method === 'POST') {
+          const parsedBody = await readJsonBody(req);
+          const isInitializeRequest = Array.isArray(parsedBody)
+            ? parsedBody.some(
+                (msg) =>
+                  typeof msg === 'object' &&
+                  msg !== null &&
+                  (msg as { method?: unknown }).method === 'initialize',
+              )
+            : typeof parsedBody === 'object' &&
+              parsedBody !== null &&
+              (parsedBody as { method?: unknown }).method === 'initialize';
+
+          if (isInitializeRequest) {
+            const mcpServer = createBrowserMcpServer(hub, { deckSecret: httpDeckSecret });
+            const transport = new NodeStreamableHTTPServerTransport({
+              sessionIdGenerator: () => randomUUID(),
+              onsessioninitialized: (sid) => {
+                mcpSessions.set(sid, {
+                  server: mcpServer,
+                  transport,
+                  lastSeenAt: Date.now(),
+                });
+              },
+            });
+            transport.onclose = () => {
+              if (transport.sessionId) {
+                mcpSessions.delete(transport.sessionId);
+              }
+              void mcpServer.close().catch(() => {});
+            };
+            await mcpServer.connect(transport);
+            await transport.handleRequest(req, res, parsedBody);
+            return;
+          }
+
+          // Backward-compatible stateless fallback for direct POSTs without initialize/session
+          const mcpServer = createBrowserMcpServer(hub, { deckSecret: httpDeckSecret });
+          const transport = new NodeStreamableHTTPServerTransport({
+            sessionIdGenerator: undefined,
+          });
+          res.on('close', () => {
+            void transport.close();
+            void mcpServer.close();
+          });
+          await mcpServer.connect(transport);
+          await transport.handleRequest(req, res, parsedBody);
+          return;
+        }
+
+        // Non-POST without mcp-session-id (e.g. GET SSE without session)
         const mcpServer = createBrowserMcpServer(hub, { deckSecret: httpDeckSecret });
         const transport = new NodeStreamableHTTPServerTransport({
           sessionIdGenerator: undefined,
@@ -628,6 +724,11 @@ export async function startBrokerDaemon(options?: {
     hub.abortActiveRecording();
     clearInterval(leaseSweeper);
     if (idleExitTimer) clearTimeout(idleExitTimer);
+    for (const [sid, entry] of mcpSessions.entries()) {
+      mcpSessions.delete(sid);
+      void entry.transport.close().catch(() => {});
+      void entry.server.close().catch(() => {});
+    }
     for (const client of wss.clients) {
       client.close(1001, 'Broker shutting down');
     }

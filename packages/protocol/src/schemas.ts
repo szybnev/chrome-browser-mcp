@@ -279,7 +279,7 @@ export const StepOutcomeSchema = z.object({
   index: z.number().int().nonnegative(),
   kind: z.string(),
   ok: z.boolean(),
-  engine: z.enum(['content-script', 'cdp']).optional(),
+  engine: z.enum(['content-script', 'cdp', 'background']).optional(),
   detail: z.string().optional(),
   error: z.string().optional(),
   durationMs: z.number().nonnegative(),

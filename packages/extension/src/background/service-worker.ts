@@ -934,22 +934,42 @@ async function callContentScript<T = unknown>(
       | { ok: boolean; data?: T; error?: string }
       | undefined;
 
+  const wrapScriptingError = async (err: unknown): Promise<Error> => {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('Frame with ID 0 is showing error page')) {
+      const tabInfo = await chrome.tabs.get(tabId).catch(() => undefined);
+      const urlHint = tabInfo?.url ? ` (${tabInfo.url})` : '';
+      return new Error(
+        `Tab ${tabId} is showing a browser error page${urlHint}. Check network/VPN/TLS connectivity or navigate to a reachable URL.`,
+      );
+    }
+    return err instanceof Error ? err : new Error(msg);
+  };
+
   let res: { ok: boolean; data?: T; error?: string } | undefined;
   if (frameId === 0 && injectedTabs.has(tabId)) {
     try {
       res = await sendOnce();
     } catch {
       injectedTabs.delete(tabId);
-      await ensureContentScript(tabId, false);
-      res = await sendOnce();
+      try {
+        await ensureContentScript(tabId, false);
+        res = await sendOnce();
+      } catch (err) {
+        throw await wrapScriptingError(err);
+      }
     }
   } else {
     try {
       res = await sendOnce();
       if (frameId === 0) injectedTabs.add(tabId);
     } catch {
-      await ensureContentScript(tabId, frameId > 0);
-      res = await sendOnce();
+      try {
+        await ensureContentScript(tabId, frameId > 0);
+        res = await sendOnce();
+      } catch (err) {
+        throw await wrapScriptingError(err);
+      }
     }
   }
 
@@ -1640,6 +1660,71 @@ async function dispatchRpc(method: ExtensionRpcMethod, params: Record<string, un
           }
 
           try {
+            if (step.kind === 'wait') {
+              if (!step.selector && !step.text) {
+                const waitMs = step.ms ?? 500;
+                await new Promise((r) => setTimeout(r, waitMs));
+                outcomes.push({
+                  index: i,
+                  kind: step.kind,
+                  ok: true,
+                  engine: 'background',
+                  detail: `Waited ${waitMs}ms`,
+                  durationMs: Date.now() - started,
+                });
+                const dialog = cdp.getPendingDialog(tab.id);
+                if (dialog) {
+                  pendingDialog = dialog;
+                  break;
+                }
+                continue;
+              }
+
+              // Navigation-resilient wait for selector/text: retry if page navigates/bfcache closes the port
+              const deadline = Date.now() + (step.timeoutMs ?? 5000);
+              let waitRes: { ok: boolean; detail?: string; error?: string } = {
+                ok: false,
+                error: 'Wait timed out',
+              };
+              while (Date.now() < deadline) {
+                const remainingMs = Math.max(200, deadline - Date.now());
+                try {
+                  waitRes = await callContentScript<{ ok: boolean; detail?: string; error?: string }>(
+                    tab.id,
+                    'cs.actStep',
+                    { step: { ...step, timeoutMs: remainingMs }, hudEnabled, policyFlags },
+                    frameId,
+                  );
+                  break;
+                } catch (waitErr) {
+                  const wMsg = waitErr instanceof Error ? waitErr.message : String(waitErr);
+                  const isTransientNav =
+                    wMsg.includes('message channel closed') ||
+                    wMsg.includes('back/forward cache') ||
+                    wMsg.includes('Receiving end does not exist');
+                  if (!isTransientNav || Date.now() >= deadline - 150) {
+                    throw waitErr;
+                  }
+                  injectedTabs.delete(tab.id);
+                  await new Promise((r) => setTimeout(r, 200));
+                }
+              }
+              outcomes.push({
+                index: i,
+                kind: step.kind,
+                ok: waitRes.ok,
+                engine: 'content-script',
+                detail: waitRes.detail,
+                error: waitRes.error,
+                durationMs: Date.now() - started,
+              });
+              if (!waitRes.ok) {
+                allOk = false;
+                break;
+              }
+              continue;
+            }
+
             if (step.kind === 'upload') {
               let selector = step.selector;
               if (!selector && step.ref) {

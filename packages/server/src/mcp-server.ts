@@ -184,6 +184,19 @@ export function createBrowserMcpServer(
   // Per-server (or per-broker HTTP) capability secret embedded strictly in deck.html
   const deckSecret = options?.deckSecret || randomBytes(24).toString('hex');
   const pinCache = createDeckPinCache();
+  // Session-local active profile binding so parallel agents on different browsers never hijack each other
+  let sessionProfileId: string | null = null;
+  const resolveTargetProfile = (
+    explicitProfileId?: string,
+  ): { profileId?: string; profileIdSource?: 'explicit' | 'session' } => {
+    if (explicitProfileId) {
+      return { profileId: explicitProfileId, profileIdSource: 'explicit' };
+    }
+    if (sessionProfileId) {
+      return { profileId: sessionProfileId, profileIdSource: 'session' };
+    }
+    return {};
+  };
   const assertDeckSecret = (candidate?: string): void => {
     if (typeof candidate !== 'string' || !candidate) {
       throw new Error(
@@ -264,24 +277,50 @@ export function createBrowserMcpServer(
     {
       title: 'Browser Profiles',
       description:
-        'List connected browser profiles (Chrome, Arc, Brave, Edge) or switch the default active profile.',
+        'List connected browser profiles (Chrome, Arc, Brave, Edge) or bind this agent session to a specific profile without affecting other connected agents.',
       inputSchema: z.object({
         action: z.enum(['list', 'select']).default('list'),
         profileId: z.string().optional().describe('Target profileId when action is "select"'),
+        scope: z
+          .enum(['session', 'global'])
+          .default('session')
+          .describe(
+            'Scope for action="select": "session" (default, isolated to this agent) or "global" (changes broker default for all agents)',
+          ),
       }),
     },
-    async ({ action, profileId }) => {
+    async ({ action, profileId, scope }) => {
       try {
         if (action === 'select') {
           if (!profileId) {
             return errorResult('profileId is required when action is "select"');
           }
-          const selected = await hub.selectDefaultProfile(profileId);
+          if (scope === 'global') {
+            const selected = await hub.selectDefaultProfile(profileId);
+            sessionProfileId = selected.profileId;
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `Switched global default browser profile to "${selected.profileId}" (${selected.browserName}: ${selected.label}) and bound this session to it.`,
+                },
+              ],
+            };
+          }
+          const { profiles } = await hub.listProfiles();
+          const selected = profiles.find((p) => p.profileId === profileId);
+          if (!selected) {
+            const available = profiles.map((p) => p.profileId).join(', ') || 'none';
+            return errorResult(
+              `Browser profile "${profileId}" is not connected. Connected profiles: ${available}`,
+            );
+          }
+          sessionProfileId = selected.profileId;
           return {
             content: [
               {
                 type: 'text',
-                text: `Switched default browser profile to "${selected.profileId}" (${selected.browserName}: ${selected.label}).`,
+                text: `Selected browser profile "${selected.profileId}" (${selected.browserName}: ${selected.label}) for this agent session. Other connected agents are unaffected.`,
               },
             ],
           };
@@ -298,10 +337,19 @@ export function createBrowserMcpServer(
             ],
           };
         }
-        const lines = profiles.map(
-          (p) =>
-            `${p.profileId === defaultProfileId ? '* ' : '  '}${p.profileId} — ${p.browserName} (${p.label}), tabs=${p.tabCount}, scope=${p.allowAllTabs ? 'all-tabs' : 'agent-group'}${p.paused ? ' [PAUSED]' : ''}`,
-        );
+        const effectiveProfileId =
+          sessionProfileId && profiles.some((p) => p.profileId === sessionProfileId)
+            ? sessionProfileId
+            : defaultProfileId;
+        const lines = profiles.map((p) => {
+          const isEffective = p.profileId === effectiveProfileId;
+          const tags: string[] = [];
+          if (sessionProfileId && p.profileId === sessionProfileId) tags.push('session');
+          if (p.profileId === defaultProfileId && p.profileId !== sessionProfileId) tags.push('default');
+          if (p.paused) tags.push('PAUSED');
+          const tagSuffix = tags.length > 0 ? ` [${tags.join(', ')}]` : '';
+          return `${isEffective ? '* ' : '  '}${p.profileId} — ${p.browserName} (${p.label}), tabs=${p.tabCount}, scope=${p.allowAllTabs ? 'all-tabs' : 'agent-group'}${tagSuffix}`;
+        });
         return {
           content: [{ type: 'text', text: `Connected browser profiles:\n${lines.join('\n')}` }],
         };
@@ -320,9 +368,9 @@ export function createBrowserMcpServer(
     {
       title: 'Browser Tabs',
       description:
-        'List, open, focus, close, or detach browser tabs inside the AI Agent tab group. Only the user can attach existing private tabs via Chrome Side Panel or Browser Deck.',
+        'List, open, focus, close, or detach browser tabs inside the AI Agent tab group (use action="open", not "new", to create a tab). Only the user can attach existing private tabs via Chrome Side Panel or Browser Deck.',
       inputSchema: z.object({
-        action: z.enum(['list', 'open', 'focus', 'close', 'detach']).default('list'),
+        action: z.enum(['list', 'open', 'focus', 'close', 'detach', 'new']).default('list'),
         tabId: z.number().int().optional(),
         url: z.string().url().optional().describe('URL to open when action is "open"'),
         active: z.boolean().default(true).describe('Focus newly opened tab'),
@@ -335,7 +383,8 @@ export function createBrowserMcpServer(
     },
     async ({ action, tabId, url, active, bringToFront, profileId }) => {
       try {
-        if (action === 'open' && url) {
+        const normalizedAction = action === 'new' ? 'open' : action;
+        if (normalizedAction === 'open' && url) {
           const policy = await hub.getLivePolicy();
           const check = isUrlBlocked(url, policy.blockedDomains, policy.allowedDomains);
           if (check.blocked) {
@@ -351,19 +400,22 @@ export function createBrowserMcpServer(
           detach: 'tabs.detach',
         } as const;
 
-        const { data } = await hub.callExtension<TabInfo | TabInfo[] | { closed: boolean }>(
-          methodMap[action],
+        const targetProfile = resolveTargetProfile(profileId);
+        const { profileId: resolvedProfile, data } = await hub.callExtension<
+          TabInfo | TabInfo[] | { closed: boolean }
+        >(
+          methodMap[normalizedAction],
           { tabId, url, active, bringToFront },
-          { profileId, toolLabel: `browser_tabs:${action}` },
+          { ...targetProfile, toolLabel: `browser_tabs:${normalizedAction}` },
         );
 
-        if (action === 'list' && Array.isArray(data)) {
+        if (normalizedAction === 'list' && Array.isArray(data)) {
           if (data.length === 0) {
             return {
               content: [
                 {
                   type: 'text',
-                  text: 'No accessible tabs in the AI Agent group. Use browser_tabs(action="open", url="...") or attach a tab from Chrome Side Panel.',
+                  text: `Profile: ${resolvedProfile}\nNo accessible tabs in the AI Agent group. Use browser_tabs(action="open", url="...") or attach a tab from Chrome Side Panel.`,
                 },
               ],
             };
@@ -373,7 +425,18 @@ export function createBrowserMcpServer(
               `[${t.tabId}]${t.active ? ' (active)' : ''}${t.inAgentGroup ? ' [agent-group]' : ''}${t.cdpAttached ? ' [CDP]' : ''} ${t.title || '(untitled)'} — ${t.url}`,
           );
           return {
-            content: [{ type: 'text', text: lines.join('\n') }],
+            content: [{ type: 'text', text: `Profile: ${resolvedProfile}\n${lines.join('\n')}` }],
+          };
+        }
+
+        if (normalizedAction === 'open' && data && typeof data === 'object' && !Array.isArray(data)) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ profileId: resolvedProfile, ...data }, null, 2),
+              },
+            ],
           };
         }
 
@@ -422,7 +485,11 @@ export function createBrowserMcpServer(
         }>(
           'page.navigate',
           { action, url, tabId, waitSelector, waitText, timeoutMs },
-          { profileId, timeoutMs: timeoutMs + 5000, toolLabel: `browser_navigate:${action}` },
+          {
+            ...resolveTargetProfile(profileId),
+            timeoutMs: timeoutMs + 5000,
+            toolLabel: `browser_navigate:${action}`,
+          },
         );
 
         const postCheck = isUrlBlocked(data.url, policy.blockedDomains, policy.allowedDomains);
@@ -486,7 +553,7 @@ export function createBrowserMcpServer(
         const { profileId: resolvedProfile, data } = await hub.callExtension<unknown>(
           'page.snapshot',
           { tabId, includeOffscreen, includeIframes, includeClosedShadow, useCdp, maxNodes },
-          { profileId, toolLabel: 'browser_snapshot' },
+          { ...resolveTargetProfile(profileId), toolLabel: 'browser_snapshot' },
         );
 
         const snapshot = PageSnapshotSchema.parse(data);
@@ -574,7 +641,7 @@ export function createBrowserMcpServer(
         }>(
           'page.read',
           { tabId, selector, format, offset, maxChars, scope },
-          { profileId, toolLabel: 'browser_read' },
+          { ...resolveTargetProfile(profileId), toolLabel: 'browser_read' },
         );
 
         const policy = await hub.getLivePolicy();
@@ -664,7 +731,7 @@ export function createBrowserMcpServer(
         }>(
           'page.screenshot',
           { tabId, setOfMark, fullPage, format, quality, maxWidth },
-          { profileId, toolLabel: 'browser_screenshot' },
+          { ...resolveTargetProfile(profileId), toolLabel: 'browser_screenshot' },
         );
 
         hub.recordScreenshot({
@@ -710,7 +777,8 @@ export function createBrowserMcpServer(
     timeoutMs: number;
   }): Promise<{ profileId: string; data: BatchActResult; policy: SecurityPolicy }> {
     const resolvedProfiles = await hub.listProfiles();
-    const activeProfileId = opts.profileId || resolvedProfiles.defaultProfileId || 'default';
+    const targetProfile = resolveTargetProfile(opts.profileId);
+    const activeProfileId = targetProfile.profileId || resolvedProfiles.defaultProfileId || 'default';
     const policy = await hub.getLivePolicy();
 
     const prevSnap =
@@ -841,7 +909,7 @@ export function createBrowserMcpServer(
           forceCdp: opts.forceCdp,
           expectedOrigin: /^https?:\/\//i.test(origin) ? origin : undefined,
         },
-        { profileId: opts.profileId, timeoutMs: opts.timeoutMs, toolLabel: opts.toolLabel },
+        { ...targetProfile, timeoutMs: opts.timeoutMs, toolLabel: opts.toolLabel },
       );
 
       // Handle DOM-level approval challenges returned by the extension for selector/(x,y)/Enter/password targets
@@ -890,7 +958,7 @@ export function createBrowserMcpServer(
     {
       title: 'Act on Page (Single or Batch)',
       description:
-        'Execute one action or an ordered batch of actions (click, fill, type, press, select, check, scroll, hover, drag, upload, wait) in a single round-trip. Supports f<frameId>:e1 iframe refs and Zero-Secret Autofill via secretRef ("env:VAR" or "keychain:ACCOUNT"). Stops on first error or JS dialog and returns an automatic diff snapshot.',
+        'Execute one action or an ordered batch of actions via steps=[{ kind: "click"|"fill"|"type"|"press"|"select"|"check"|"scroll"|"hover"|"drag"|"upload"|"wait", ... }] (note: parameter is "steps", discriminator is "kind") in a single round-trip. Supports f<frameId>:e1 iframe refs and Zero-Secret Autofill via secretRef ("env:VAR" or "keychain:ACCOUNT"). Stops on first error or JS dialog and returns an automatic diff snapshot.',
       inputSchema: z.object({
         tabId: z.number().int().optional(),
         steps: z.array(ActionStepSchema).min(1).max(30),
@@ -992,7 +1060,7 @@ export function createBrowserMcpServer(
         const { data } = await hub.callExtension<ConsoleEntry[]>(
           'devtools.console',
           { tabId, level, limit, attachCdp },
-          { profileId, toolLabel: 'browser_console' },
+          { ...resolveTargetProfile(profileId), toolLabel: 'browser_console' },
         );
         if (!data || data.length === 0) {
           return { content: [{ type: 'text', text: 'No console messages captured.' }] };
@@ -1049,7 +1117,7 @@ export function createBrowserMcpServer(
           }>(
             'devtools.networkBody',
             { tabId, requestId: includeBodyForRequestId },
-            { profileId, toolLabel: 'browser_network:body' },
+            { ...resolveTargetProfile(profileId), toolLabel: 'browser_network:body' },
           );
           const bodyPolicy = await hub.getLivePolicy();
           const framed = frameUntrustedPageContent({
@@ -1065,7 +1133,7 @@ export function createBrowserMcpServer(
         const { data } = await hub.callExtension<NetworkEntry[]>(
           'devtools.network',
           { tabId, onlyFailed, urlFilter, limit },
-          { profileId, toolLabel: 'browser_network' },
+          { ...resolveTargetProfile(profileId), toolLabel: 'browser_network' },
         );
         if (!data || data.length === 0) {
           return { content: [{ type: 'text', text: 'No network entries captured yet.' }] };
@@ -1097,18 +1165,24 @@ export function createBrowserMcpServer(
     {
       title: 'Evaluate JavaScript',
       description:
-        'Evaluate a JavaScript expression in the target page context via CDP Runtime.evaluate. Subject to user approval on new origins when enabled.',
+        'Evaluate a JavaScript expression in the target page context via CDP Runtime.evaluate (pass the JS code in "expression"). Subject to user approval on new origins when enabled.',
       inputSchema: z.object({
         tabId: z.number().int().optional(),
-        expression: z.string().min(1).max(20000),
+        expression: z.string().min(1).max(20000).optional().describe('JavaScript expression to evaluate'),
+        code: z.string().min(1).max(20000).optional().describe('Alias for expression'),
         awaitPromise: z.boolean().default(true),
         profileId: z.string().optional(),
       }),
     },
-    async ({ tabId, expression, awaitPromise, profileId }) => {
+    async ({ tabId, expression, code, awaitPromise, profileId }) => {
       try {
+        const effectiveExpression = expression ?? code;
+        if (!effectiveExpression) {
+          return errorResult('expression is required for browser_eval');
+        }
         const { defaultProfileId } = await hub.listProfiles();
-        const activeProfile = profileId || defaultProfileId || 'default';
+        const targetProfile = resolveTargetProfile(profileId);
+        const activeProfile = targetProfile.profileId || defaultProfileId || 'default';
         const policy = await hub.getLivePolicy();
         const prevSnap = tabId !== undefined ? hub.getPreviousSnapshot(activeProfile, tabId) : undefined;
         const knownUrl = (await hub.getLiveTabUrl(activeProfile, tabId)) ?? prevSnap?.url ?? '';
@@ -1128,7 +1202,7 @@ export function createBrowserMcpServer(
               action: 'browser_eval:read_only_override',
               reason: `JavaScript eval requested on read-only domain (${roCheck.reason})`,
               risk: 'high',
-              preview: expression.slice(0, 260),
+              preview: effectiveExpression.slice(0, 260),
               kind: 'read-only-override',
             });
           }
@@ -1141,7 +1215,7 @@ export function createBrowserMcpServer(
           action: 'browser_eval',
           reason: `Evaluate JavaScript on ${origin}`,
           risk: 'high',
-          preview: expression.slice(0, 260),
+          preview: effectiveExpression.slice(0, 260),
           kind: 'eval',
         });
 
@@ -1149,11 +1223,11 @@ export function createBrowserMcpServer(
           'devtools.eval',
           {
             tabId,
-            expression,
+            expression: effectiveExpression,
             awaitPromise,
             expectedOrigin: /^https?:\/\//i.test(origin) ? origin : undefined,
           },
-          { profileId, toolLabel: 'browser_eval' },
+          { ...targetProfile, toolLabel: 'browser_eval' },
         );
 
         if (data.exception) {
@@ -1196,7 +1270,7 @@ export function createBrowserMcpServer(
         const { data } = await hub.callExtension<AuditResult>(
           'devtools.audit',
           { tabId },
-          { profileId, toolLabel: 'browser_audit' },
+          { ...resolveTargetProfile(profileId), toolLabel: 'browser_audit' },
         );
         const framed = frameUntrustedPageContent({
           origin: safeOriginFromUrl(data.url),
@@ -1233,7 +1307,11 @@ export function createBrowserMcpServer(
         const { data } = await hub.callExtension<{
           supported: boolean;
           tools: WebMcpToolInfo[];
-        }>('webmcp.list', { tabId }, { profileId, toolLabel: 'browser_webmcp_list' });
+        }>(
+          'webmcp.list',
+          { tabId },
+          { ...resolveTargetProfile(profileId), toolLabel: 'browser_webmcp_list' },
+        );
 
         if (!data.tools || data.tools.length === 0) {
           return {
@@ -1278,7 +1356,8 @@ export function createBrowserMcpServer(
     async ({ tabId, name, arguments: args, profileId }) => {
       try {
         const { defaultProfileId } = await hub.listProfiles();
-        const activeProfile = profileId || defaultProfileId || 'default';
+        const targetProfile = resolveTargetProfile(profileId);
+        const activeProfile = targetProfile.profileId || defaultProfileId || 'default';
         const policy = await hub.getLivePolicy();
         const liveUrl = (await hub.getLiveTabUrl(activeProfile, tabId)) ?? '';
         const origin = liveUrl ? safeOriginFromUrl(liveUrl) : 'active-tab';
@@ -1304,7 +1383,7 @@ export function createBrowserMcpServer(
         const { data } = await hub.callExtension<{ result: unknown }>(
           'webmcp.call',
           { tabId, name, arguments: args },
-          { profileId, toolLabel: `webmcp:${name}` },
+          { ...targetProfile, toolLabel: `webmcp:${name}` },
         );
         const serialized =
           typeof data.result === 'string' ? data.result : JSON.stringify(data.result, null, 2);
@@ -1479,7 +1558,8 @@ export function createBrowserMcpServer(
       try {
         const policy = await hub.getLivePolicy();
         const { defaultProfileId } = await hub.listProfiles();
-        const activeProfile = profileId || defaultProfileId || 'default';
+        const targetProfile = resolveTargetProfile(profileId);
+        const activeProfile = targetProfile.profileId || defaultProfileId || 'default';
         const liveUrl = (await hub.getLiveTabUrl(activeProfile, tabId)) ?? '';
         const origin = liveUrl ? safeOriginFromUrl(liveUrl) : 'active-tab';
 
@@ -1504,7 +1584,7 @@ export function createBrowserMcpServer(
         }>(
           'page.dialog',
           { action, promptText, tabId },
-          { profileId, toolLabel: `browser_dialog:${action}` },
+          { ...targetProfile, toolLabel: `browser_dialog:${action}` },
         );
         if (action === 'status') {
           if (!data.dialog) {
@@ -1578,7 +1658,11 @@ export function createBrowserMcpServer(
         }>(
           'browser.downloads',
           { action, limit, timeoutMs },
-          { profileId, timeoutMs: timeoutMs + 5000, toolLabel: `browser_downloads:${action}` },
+          {
+            ...resolveTargetProfile(profileId),
+            timeoutMs: timeoutMs + 5000,
+            toolLabel: `browser_downloads:${action}`,
+          },
         );
         if (data.permissionRequired) {
           return {
@@ -1621,7 +1705,7 @@ export function createBrowserMcpServer(
         const { data } = await hub.callExtension<{ tabId: number; applied: string[] }>(
           'page.emulate',
           { tabId, ...config },
-          { profileId, toolLabel: 'browser_emulate' },
+          { ...resolveTargetProfile(profileId), toolLabel: 'browser_emulate' },
         );
         return {
           content: [
@@ -1758,7 +1842,7 @@ export function createBrowserMcpServer(
 
         if (action === 'start') {
           const started = await hub.startScreenRecording({
-            profileId,
+            profileId: resolveTargetProfile(profileId).profileId,
             tabId,
             format,
             outputPath,

@@ -89,6 +89,7 @@ export interface BrowserHubInterface {
     params?: Record<string, unknown>,
     options?: {
       profileId?: string;
+      profileIdSource?: 'explicit' | 'session';
       timeoutMs?: number;
       toolLabel?: string;
       skipPauseCheck?: boolean;
@@ -263,6 +264,16 @@ export class BrowserBrokerHub implements BrowserHubInterface {
   }
 
   async getLiveTabUrl(profileId?: string, tabId?: number): Promise<string | undefined> {
+    if (profileId) {
+      const direct = this.getTabUrl(profileId, tabId);
+      if (direct !== undefined) return direct;
+    }
+    if (tabId !== undefined) {
+      const owner = this.findProfileByTabId(tabId);
+      if (owner) {
+        return this.getTabUrl(owner.info.profileId, tabId);
+      }
+    }
     const id = profileId || this.defaultProfileId;
     if (!id) return undefined;
     return this.getTabUrl(id, tabId);
@@ -528,8 +539,64 @@ export class BrowserBrokerHub implements BrowserHubInterface {
     return undefined;
   }
 
-  private resolveProfile(profileId?: string): ConnectedProfile {
-    const id = profileId || this.defaultProfileId;
+  private findProfileByTabId(tabId: number): ConnectedProfile | undefined {
+    let matched: ConnectedProfile | undefined;
+    for (const entry of this.profiles.values()) {
+      if (entry.tabs.some((t) => t.tabId === tabId)) {
+        if (matched) {
+          // Ambiguous across multiple profiles — do not guess
+          return undefined;
+        }
+        matched = entry;
+      }
+    }
+    return matched;
+  }
+
+  private resolveProfile(
+    profileId?: string,
+    tabId?: number,
+    profileIdSource?: 'explicit' | 'session',
+  ): ConnectedProfile {
+    // 1. Explicit profileId passed directly by the caller always takes strict precedence
+    if (profileId && profileIdSource !== 'session') {
+      const found = this.profiles.get(profileId);
+      if (!found) {
+        const available = [...this.profiles.keys()].join(', ') || 'none';
+        throw new Error(`Browser profile "${profileId}" is not connected. Connected profiles: ${available}`);
+      }
+      return found;
+    }
+
+    // 2. Session-bound profileId: prefer it, unless tabId unambiguously belongs to another connected profile
+    if (profileId && profileIdSource === 'session') {
+      const sessionEntry = this.profiles.get(profileId);
+      if (sessionEntry) {
+        if (tabId !== undefined && !sessionEntry.tabs.some((t) => t.tabId === tabId)) {
+          const tabOwner = this.findProfileByTabId(tabId);
+          if (tabOwner) return tabOwner;
+        }
+        return sessionEntry;
+      }
+      // Session profile disconnected: try tabId auto-routing before falling back to global default
+      if (tabId !== undefined) {
+        const tabOwner = this.findProfileByTabId(tabId);
+        if (tabOwner) return tabOwner;
+      }
+    }
+
+    // 3. No explicit profileId: if tabId is provided and not in defaultProfileId, auto-route to owning profile
+    if (tabId !== undefined) {
+      const defEntry = this.defaultProfileId ? this.profiles.get(this.defaultProfileId) : undefined;
+      if (defEntry?.tabs.some((t) => t.tabId === tabId)) {
+        return defEntry;
+      }
+      const tabOwner = this.findProfileByTabId(tabId);
+      if (tabOwner) return tabOwner;
+    }
+
+    // 4. Fallback to global default profile
+    const id = this.defaultProfileId;
     if (!id) {
       throw new Error(
         `No Chrome Browser MCP extension is connected. Open Chrome, load the extension, and pair via ${this.brokerUrl}/pair.`,
@@ -737,6 +804,7 @@ export class BrowserBrokerHub implements BrowserHubInterface {
     params: Record<string, unknown> = {},
     options?: {
       profileId?: string;
+      profileIdSource?: 'explicit' | 'session';
       timeoutMs?: number;
       toolLabel?: string;
       skipPauseCheck?: boolean;
@@ -748,11 +816,11 @@ export class BrowserBrokerHub implements BrowserHubInterface {
       );
     }
 
-    const profile = this.resolveProfile(options?.profileId);
+    const tabId = typeof params.tabId === 'number' ? params.tabId : undefined;
+    const profile = this.resolveProfile(options?.profileId, tabId, options?.profileIdSource);
     const id = randomUUID();
     const timeoutMs = options?.timeoutMs ?? DEFAULT_RPC_TIMEOUT_MS;
     const startedAt = Date.now();
-    const tabId = typeof params.tabId === 'number' ? params.tabId : undefined;
 
     // Resolve Zero-Secret Autofill references strictly inside BrowserBrokerHub (never over HTTP)
     // and remember resolved values solely to scrub them from any returned snapshot/error!

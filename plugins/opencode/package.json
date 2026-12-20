@@ -1,12 +1,11 @@
 {
   "name": "opencode-chrome-browser-mcp",
-  "version": "3.2.0",
-  "description": "Chrome Browser MCP plugin for OpenCode Desktop — auto-registers the Chrome Browser MCP server and adds the interactive Browser Control Deck side panel via @opencode/plugin/gui.",
+  "version": "3.3.0",
+  "description": "Chrome Browser MCP plugin for OpenCode Desktop — auto-registers the Chrome Browser MCP server.",
   "private": true,
   "type": "module",
   "license": "MIT",
   "exports": {
-    ".": "./bundle/server.js",
-    "./gui-experimental": "./bundle/gui-experimental.cjs"
+    ".": "./bundle/server.js"
   }
 }

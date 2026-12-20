@@ -4,6 +4,29 @@ All notable changes to **Chrome Browser MCP** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [3.3.0] - 2026-12-20
+
+### Added
+
+- **Per-Session Profile Isolation & `tabId` Auto-Routing**:
+  - `browser_profiles(action="select")` now binds the selected browser profile strictly to the calling MCP session (`scope="session"` by default; pass `scope="global"` to update the broker-wide default), preventing concurrent agents across harnesses (Antigravity, OpenCode, Codex, Claude) from hijacking each other's active browser.
+  - Upgraded Streamable HTTP `/mcp` to support stateful `mcp-session-id` sessions (with automatic idle cleanup and backward-compatible stateless fallback).
+  - Added automatic `tabId -> profileId` ownership routing in `BrowserBrokerHub.resolveProfile()` and `getLiveTabUrl()` so tool calls targeting a specific `tabId` route to the owning browser even when `profileId` is omitted or another agent changed the global default.
+  - Included `Profile: <profileId>` in `browser_tabs(action="list")` and `profileId` in `browser_tabs(action="open")` output.
+- **Automatic Broker Recovery in `stdio` Shims**:
+  - `RemoteBrokerHub` and `cli.ts` now automatically respawn the local broker daemon (single-flight) and retry once on `fetch failed` / `ECONNREFUSED` errors (e.g., after sleep/wake or broker restart) instead of failing permanently.
+
+### Fixed
+
+- **Extension `browser_act` Navigation & UI-Kit Resilience**:
+  - Executed `wait` steps directly in the MV3 Service Worker (with navigation/bfcache retry for selector/text waits) so `click` + `wait` batches no longer fail with `message channel closed` / `back/forward cache` errors.
+  - Added `document.activeElement` fallback for `type` steps without `ref`/`selector`, and single visible editable descendant unwrapping for `fill`/`type` on composite UI-kit wrappers (`role="textbox"` / `role="combobox"`), while preserving all password approval and Zero-Secret checks.
+  - Replaced raw `Frame with ID 0 is showing error page` messages with an actionable error including the tab URL.
+- **LLM Tool Schema Friction**:
+  - Accepted common parameter aliases (`browser_tabs(action="new")` → `"open"`, `browser_eval({ code })` → `expression`) and clarified `browser_act` `steps[].kind` descriptions.
+- **OpenCode Plugin Cleanup**:
+  - Removed deprecated `./gui-experimental` (`bundle/gui-experimental.cjs`) export from `plugins/opencode` to eliminate the legacy Electron `.cjs` startup warning while keeping MCP auto-registration (`bundle/server.js`) intact.
+
 ## [3.2.0] - 2026-12-01
 
 ### Fixed

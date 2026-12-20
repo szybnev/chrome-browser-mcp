@@ -1354,8 +1354,44 @@ if (!window.__CHROME_BROWSER_MCP_LOADED__) {
     }
 
     if (step.kind === 'fill' || step.kind === 'type') {
-      const el = resolveTarget(step.ref, step.selector);
-      if (!el) return { ok: false, error: `Input element not found (${step.ref || step.selector})` };
+      let el: Element | null = resolveTarget(step.ref, step.selector);
+      // For `type` without ref/selector, fall back to the currently focused editable element
+      if (!el && step.kind === 'type' && !step.ref && !step.selector) {
+        const active = document.activeElement;
+        if (
+          active instanceof HTMLInputElement ||
+          active instanceof HTMLTextAreaElement ||
+          (active instanceof HTMLElement && active.isContentEditable)
+        ) {
+          el = active;
+        }
+      }
+      if (!el) {
+        return {
+          ok: false,
+          error: `Input element not found (${step.ref || step.selector || 'activeElement'})`,
+        };
+      }
+      // Unwrap composite UI-kit containers (e.g. role="textbox"/"combobox" wrappers) to a single editable descendant
+      const isDirectlyEditable = (node: Element): boolean =>
+        node instanceof HTMLInputElement ||
+        node instanceof HTMLTextAreaElement ||
+        (node instanceof HTMLElement && node.isContentEditable);
+      if (!isDirectlyEditable(el)) {
+        const candidates = [
+          ...el.querySelectorAll(
+            'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), [contenteditable="true"]',
+          ),
+        ];
+        const visibleCandidates = candidates.filter((c) => {
+          const r = c.getBoundingClientRect();
+          return r.width > 0 || r.height > 0;
+        });
+        const pool = visibleCandidates.length > 0 ? visibleCandidates : candidates;
+        if (pool.length === 1 && pool[0]) {
+          el = pool[0];
+        }
+      }
       if (step.isSecret && (!(el instanceof HTMLInputElement) || el.type !== 'password')) {
         return {
           ok: false,

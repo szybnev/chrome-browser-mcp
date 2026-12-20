@@ -5,6 +5,7 @@ import { APP_VERSION, type BrokerToExtensionMessage } from '@chrome-browser-mcp/
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { type BrokerDaemonHandle, startBrokerDaemon } from './broker.js';
+import { RemoteBrokerHub } from './remote-hub.js';
 import { checkLatestRelease, GITHUB_RELEASES_PAGE_URL } from './update-checker.js';
 
 const cleanupDirs: string[] = [];
@@ -606,5 +607,261 @@ describe('Broker Daemon, WebSocket Hub & Streamable HTTP MCP', () => {
     expect(deckStopJson.data.state?.activeRecording).toBeNull();
 
     ext.ws.close();
+  });
+
+  it('isolates per-session profile selection across concurrent MCP clients and auto-routes by tabId', async () => {
+    const port = 51000 + Math.floor(Math.random() * 1000);
+    activeBroker = await startBrokerDaemon({ port, dataDir: createTempDataDir() });
+
+    const extA = await connectMockExtension(
+      activeBroker.config.wsUrl,
+      activeBroker.config.token,
+      'chrome-alpha',
+    );
+    const extB = await connectMockExtension(
+      activeBroker.config.wsUrl,
+      activeBroker.config.token,
+      'chrome-beta',
+    );
+
+    // Register distinct tabs per profile
+    extA.ws.send(
+      JSON.stringify({
+        type: 'event.tabs',
+        tabGroupId: 10,
+        allowAllTabs: true,
+        tabs: [
+          {
+            tabId: 1001,
+            windowId: 1,
+            url: 'https://alpha.example.test',
+            title: 'Alpha',
+            active: true,
+            inAgentGroup: true,
+            cdpAttached: false,
+          },
+        ],
+      }),
+    );
+    extB.ws.send(
+      JSON.stringify({
+        type: 'event.tabs',
+        tabGroupId: 20,
+        allowAllTabs: true,
+        tabs: [
+          {
+            tabId: 2002,
+            windowId: 2,
+            url: 'https://beta.example.test',
+            title: 'Beta',
+            active: true,
+            inAgentGroup: true,
+            cdpAttached: false,
+          },
+        ],
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 80));
+
+    const wireResponder = (ws: WebSocket, profileId: string, tabId: number, url: string) => {
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString('utf8')) as {
+          type: string;
+          id?: string;
+          method?: string;
+          params?: Record<string, unknown>;
+        };
+        if (msg.type !== 'rpc.request' || !msg.id) return;
+        if (msg.method === 'tabs.list') {
+          ws.send(
+            JSON.stringify({
+              type: 'rpc.response',
+              id: msg.id,
+              ok: true,
+              result: [
+                {
+                  tabId,
+                  windowId: 1,
+                  url,
+                  title: profileId,
+                  active: true,
+                  inAgentGroup: true,
+                  cdpAttached: false,
+                },
+              ],
+            }),
+          );
+        } else if (msg.method === 'tabs.open') {
+          ws.send(
+            JSON.stringify({
+              type: 'rpc.response',
+              id: msg.id,
+              ok: true,
+              result: {
+                tabId: tabId + 1,
+                windowId: 1,
+                url: String(msg.params?.url ?? url),
+                title: 'Opened',
+                active: true,
+                inAgentGroup: true,
+                cdpAttached: false,
+              },
+            }),
+          );
+        } else if (msg.method === 'page.read') {
+          ws.send(
+            JSON.stringify({
+              type: 'rpc.response',
+              id: msg.id,
+              ok: true,
+              result: {
+                tabId: Number(msg.params?.tabId ?? tabId),
+                url,
+                origin: url,
+                title: profileId,
+                markdown: `content-from-${profileId}`,
+                filteredHiddenCount: 0,
+              },
+            }),
+          );
+        } else if (msg.method === 'devtools.eval') {
+          ws.send(
+            JSON.stringify({
+              type: 'rpc.response',
+              id: msg.id,
+              ok: true,
+              result: { value: `eval:${profileId}:${String(msg.params?.expression ?? '')}` },
+            }),
+          );
+        }
+      });
+    };
+
+    wireResponder(extA.ws, 'chrome-alpha', 1001, 'https://alpha.example.test');
+    wireResponder(extB.ws, 'chrome-beta', 2002, 'https://beta.example.test');
+
+    // Disable eval approval for alias test
+    await activeBroker.hub.updatePolicy({ requireApprovalForEval: false });
+
+    const initSession = async () => {
+      const res = await fetch(activeBroker!.config.mcpUrl, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'x-broker-token': activeBroker!.config.token,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'test-client', version: '1.0.0' },
+          },
+        }),
+      });
+      expect(res.status).toBe(200);
+      const sid = res.headers.get('mcp-session-id');
+      expect(sid).toBeTruthy();
+      await res.text();
+      return sid!;
+    };
+
+    const callTool = async (sid: string | null, name: string, args: Record<string, unknown>) => {
+      const headers: Record<string, string> = {
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'x-broker-token': activeBroker!.config.token,
+      };
+      if (sid) headers['mcp-session-id'] = sid;
+      const res = await fetch(activeBroker!.config.mcpUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: Math.floor(Math.random() * 10000),
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
+      });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const dataLine = text.split('\n').find((l) => l.startsWith('data: '));
+      return JSON.parse(dataLine ? dataLine.slice(6) : text);
+    };
+
+    // Session 1 binds to chrome-beta; Session 2 binds to chrome-alpha
+    const sid1 = await initSession();
+    const sid2 = await initSession();
+
+    const sel1 = await callTool(sid1, 'browser_profiles', {
+      action: 'select',
+      profileId: 'chrome-beta',
+    });
+    expect(sel1.result?.isError).not.toBe(true);
+    expect(sel1.result?.content?.[0]?.text).toContain('for this agent session');
+
+    const sel2 = await callTool(sid2, 'browser_profiles', {
+      action: 'select',
+      profileId: 'chrome-alpha',
+    });
+    expect(sel2.result?.isError).not.toBe(true);
+
+    // Neither session hijacked the other!
+    const tabs1 = await callTool(sid1, 'browser_tabs', { action: 'list' });
+    const tabs2 = await callTool(sid2, 'browser_tabs', { action: 'list' });
+    expect(tabs1.result?.content?.[0]?.text).toContain('Profile: chrome-beta');
+    expect(tabs1.result?.content?.[0]?.text).toContain('[2002]');
+    expect(tabs2.result?.content?.[0]?.text).toContain('Profile: chrome-alpha');
+    expect(tabs2.result?.content?.[0]?.text).toContain('[1001]');
+
+    // Global default stayed on chrome-alpha (first connected)
+    const profilesState = await activeBroker.hub.listProfiles();
+    expect(profilesState.defaultProfileId).toBe('chrome-alpha');
+
+    // Auto-routing by tabId: stateless call (no session, no profileId) targeting tab 2002 routes to chrome-beta!
+    const readBeta = await callTool(null, 'browser_read', { tabId: 2002 });
+    expect(readBeta.result?.isError).not.toBe(true);
+    expect(readBeta.result?.content?.[0]?.text).toContain('content-from-chrome-beta');
+
+    // Schema aliases: browser_tabs(action="new") -> tabs.open with profileId; browser_eval({ code })
+    const openAlias = await callTool(sid1, 'browser_tabs', {
+      action: 'new',
+      url: 'https://beta.example.test/new',
+    });
+    expect(openAlias.result?.isError).not.toBe(true);
+    expect(openAlias.result?.content?.[0]?.text).toContain('"profileId": "chrome-beta"');
+
+    const evalAlias = await callTool(sid2, 'browser_eval', { code: '1+1', tabId: 1001 });
+    expect(evalAlias.result?.isError).not.toBe(true);
+    expect(evalAlias.result?.content?.[0]?.text).toContain('eval:chrome-alpha:1+1');
+
+    extA.ws.close();
+    extB.ws.close();
+  });
+
+  it('auto-recovers RemoteBrokerHub via onConnectionLost when broker restarts', async () => {
+    const port = 55000 + Math.floor(Math.random() * 4000);
+    const dataDir = createTempDataDir();
+    activeBroker = await startBrokerDaemon({ port, dataDir });
+    const { brokerUrl, token } = activeBroker.config;
+
+    // Shut down broker to simulate idle-exit / restart while stdio shim is still alive
+    await activeBroker.close();
+    activeBroker = null;
+
+    let recoveryCalls = 0;
+    const remoteHub = new RemoteBrokerHub(brokerUrl, token, async () => {
+      recoveryCalls++;
+      activeBroker = await startBrokerDaemon({ port, dataDir });
+    });
+
+    // Two concurrent calls should trigger single-flight recovery once and both succeed
+    const [p1, p2] = await Promise.all([remoteHub.listProfiles(), remoteHub.listProfiles()]);
+    expect(recoveryCalls).toBe(1);
+    expect(p1.profiles).toEqual([]);
+    expect(p2.profiles).toEqual([]);
   });
 });
